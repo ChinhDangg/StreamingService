@@ -476,7 +476,8 @@ function addToCurrentPath(id, name, isRoot = false) {
     const thisIndex = currentPathStack.length - 1;
     pathNode.addEventListener('click', async function () {
         if (isProcessing) return;
-        setCurrentViewState(ViewState.NORMAL);
+        const currentViewState = getCurrentViewState() === ViewState.TRASH ? ViewState.TRASH : ViewState.NORMAL;
+        setCurrentViewState(currentViewState);
         const end = currentPathStack.length;
         for (let i = thisIndex + 1; i < end; i++) {
             console.log('removing : ' + i);
@@ -511,7 +512,8 @@ function clearPathStack() {
 const pathBackBtn = document.getElementById('path-back-btn');
 pathBackBtn.addEventListener('click', async function () {
     if (isProcessing) return;
-    setCurrentViewState(ViewState.NORMAL);
+    const currentViewState = getCurrentViewState() === ViewState.TRASH ? ViewState.TRASH : ViewState.NORMAL;
+    setCurrentViewState(currentViewState);
     if (currentPathStack.length <= 1) return;
     removeLastPathStack();
     const lastPath = getCurrentPath();
