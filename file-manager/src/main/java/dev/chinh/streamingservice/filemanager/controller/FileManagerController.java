@@ -126,8 +126,8 @@ public class FileManagerController {
     }
 
 
-    @GetMapping("/download/{fileId}")
-    public ResponseEntity<FileResponse<?>> getFileObjectUrl(@PathVariable String fileId, @AuthenticationPrincipal Jwt jwt) {
+    @GetMapping("/download")
+    public ResponseEntity<FileResponse<?>> getFileObjectUrl(@RequestBody @Size(max = 25) List<String> fileId, @AuthenticationPrincipal Jwt jwt) {
         return ResponseEntity.ok().body(FileResponse.ok(fileService.getFileObjectUrl(jwt.getSubject(), fileId)));
     }
 }

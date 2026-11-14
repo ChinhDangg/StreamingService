@@ -50,13 +50,20 @@ public class FileService {
     public static final String MEDIA_PATH = ContentMetaData.MEDIA_BUCKET;
 
 
-    public String getFileObjectUrl(String userId, String fileId) {
-        var item = fileUtilService.getFileSystemItem(userId, fileId, true);
-        if (!FileType.isNotDir(item.getFileType())) {
-            throw new IllegalArgumentException("File is a directory");
+    public record DownloadFileInfo(String name, Long size, String url) {}
+    public List<DownloadFileInfo> getFileObjectUrl(String userId, List<String> fileId) {
+        var items = fileUtilService.getItemInIds(fileId, true,
+                Criteria.where(FileItemField.USER_ID).is(userId),
+                f -> !f.getUserId().equals(Long.parseLong(userId))
+        );
+        List<DownloadFileInfo> downloadResult = new ArrayList<>();
+        for (var item : items) {
+            if (!FileType.isNotDir(item.getFileType()))
+                continue;
+            String objectWithoutUserId = ContentMetaData.removeUserIdDirFromObjectKey(userId, item.getObjectName());
+            downloadResult.add(new DownloadFileInfo(item.getName(), item.getSize(), "/stream/object/" + UriUtils.encodePathSegment(item.getBucket(), StandardCharsets.UTF_8) + "/" + UriUtils.encodePath(objectWithoutUserId, StandardCharsets.UTF_8)));
         }
-        String objectWithoutUserId = ContentMetaData.removeUserIdDirFromObjectKey(userId, item.getObjectName());
-        return "/stream/object/" + UriUtils.encodePathSegment(item.getBucket(), StandardCharsets.UTF_8) + "/" + UriUtils.encodePath(objectWithoutUserId, StandardCharsets.UTF_8);
+        return downloadResult;
     }
 
 

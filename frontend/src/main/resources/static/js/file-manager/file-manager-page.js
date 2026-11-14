@@ -763,6 +763,7 @@ const moveButton = customRightMenu.querySelector('.move-btn');
 const moveToTrashButton = customRightMenu.querySelector('.move-to-trash-btn');
 const restoreFileButton = customRightMenu.querySelector('.restore-file-btn');
 const deleteFileButton = customRightMenu.querySelector('.delete-file-btn');
+const downloadButton = customRightMenu.querySelector('.download-btn');
 
 const currentTargetNode = {
     id: null,
@@ -796,6 +797,7 @@ fileDropZone.addEventListener('contextmenu', (event) => {
     moveToTrashButton.disabled = true;
     restoreFileButton.disabled = true;
     deleteFileButton.disabled = true;
+    downloadButton.disabled = true;
     addAsVideoButton.classList.add('hidden');
     addAsAlbumButton.classList.add('hidden');
     addAsGrouperButton.classList.add('hidden');
@@ -806,6 +808,7 @@ fileDropZone.addEventListener('contextmenu', (event) => {
     moveToTrashButton.classList.add('hidden');
     restoreFileButton.classList.add('hidden');
     deleteFileButton.classList.add('hidden');
+    downloadButton.classList.add('hidden');
 
     newFolderButton.disabled = false;
     newFolderButton.classList.remove("hidden");
@@ -850,6 +853,8 @@ fileDropZone.addEventListener('contextmenu', (event) => {
         moveButton.classList.remove('invisible');
         moveToTrashButton.disabled = false;
         moveToTrashButton.classList.remove('hidden');
+        downloadButton.disabled = false;
+        downloadButton.classList.remove('hidden');
     }
     if (getCurrentViewState() === ViewState.TRASH) {
         renameButton.disabled = true;
@@ -1283,6 +1288,30 @@ renameButton.addEventListener('click', async function () {
     openOverlayTextPrompt('Rename', currentFileItem.name, sendRenameRequest);
 });
 
+downloadButton.addEventListener('click', async function () {
+    if (selectedFiles.size === 0) {
+        console.log('No file selected');
+        return;
+    }
+    const getDownloadInfo = async (fileIds) => {
+        const response = await apiRequest(`/api/file/download`);
+        if (!response) {
+            throw new Error('Session expired');
+        }
+        const { success, data, message } = await handleResponse(response);
+        if (!success) {
+            throw new Error(`Failed to get download content: ${message}`);
+        }
+        return {
+            name: data.name || 'download',
+            size: Number(data.size) || 0,
+            url: new URL(data.url, location.href).href,
+        };
+    }
+
+
+});
+
 const movingFileBanner = document.getElementById('moving-file-banner');
 const movingFileBannerCancelBtn = movingFileBanner.querySelector('.cancel-btn');
 moveButton.addEventListener('click', async function () {
@@ -1430,13 +1459,13 @@ async function openPreview(type, fileId) {
     videoPreview.pause();
     videoPreview.src = "";
 
-    const srcResponse = await apiRequest(`/api/file/download/${fileId}`);
+    const srcResponse = await apiRequest(`/api/file/${fileId}/download`);
     const { success, data, message } = await handleResponse(srcResponse);
     if (!success) {
         displayErrorMessage(`Failed to get preview: ${message}`);
         return;
     }
-    const src = data;
+    const src = data.url;
 
     if (type === 'IMAGE') {
         imgPreview.src = src;

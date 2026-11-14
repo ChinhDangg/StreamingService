@@ -334,13 +334,13 @@ async function manageUploadFile(fileList) {
     const endSession = async (fileInfo, filename, isLast = false) => {
         if (allVideo) {
             const mess = await endVideoMediaSession(fileInfo.uploadId, fileInfo.eTags, filename, isLast);
-            if (mess.startsWith('Error:')) {
+            if (messs && mess.startsWith('Error:')) {
                 displayFailTexts([mess]);
                 return null;
             }
         } else {
             const mess = await endFileSession(fileInfo.uploadId, fileInfo.eTags, isLast);
-            if (mess.startsWith('Error:')) {
+            if (mess && mess.startsWith('Error:')) {
                 displayFailTexts([mess]);
                 return null;
             }
