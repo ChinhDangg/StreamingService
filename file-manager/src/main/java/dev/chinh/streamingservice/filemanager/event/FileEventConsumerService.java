@@ -744,7 +744,9 @@ public class FileEventConsumerService {
             log.warn("No items found with ids: {}, skipping move", fileIds);
             return new ArrayList<>();
         }
-        FileSystemItem parent = fileUtilService.findById(userId, newParentId, true);
+        FileSystemItem parent = newParentId.equals(fileTrashService.getTRASH_FOLDER_ID())
+                ? fileTrashService.getTrashFileSystemItem()
+                : fileUtilService.findById(userId, newParentId, true);
         if (parent == null) {
             log.warn("Parent not found with id: {}, skipping move", newParentId);
             return new ArrayList<>();
@@ -752,10 +754,16 @@ public class FileEventConsumerService {
         if (FileType.isNotDir(parent.getFileType())) {
             log.warn("Parent is not a directory. Skipping... {}", newParentId);
         }
-        List<String> fileItemIds = items.stream()
-                .filter(f -> FileType.isNotDir(f.getFileType()))
-                .map(FileSystemItem::getId)
-                .toList();
+
+        List<String> fileItemIds = new ArrayList<>(items.size());
+        Set<String> commonIds = new HashSet<>();
+        for (var item : items) {
+            if (!FileType.isNotDir(item.getFileType()))
+                continue;
+            commonIds.addAll(fileUtilService.getCommonIds(item.getPath() + item.getId()));
+            fileItemIds.add(item.getId());
+        }
+        commonIds.addAll(fileUtilService.getCommonIds(parent.getPath() + parent.getId()));
 
         if (fileItemIds.isEmpty()) {
             log.warn("No files found in the list. Skipping move");
@@ -764,7 +772,6 @@ public class FileEventConsumerService {
 
         Query updateQuery = new Query(Criteria.where("id").in(fileItemIds));
         AggregationUpdate update = AggregationUpdate.update();
-
         if (additionalUpdate != null) // apply additional update first to let the caller work with the original fields
             update = additionalUpdate.apply(update);
 
@@ -772,6 +779,9 @@ public class FileEventConsumerService {
                 .set(FileItemField.PATH).toValue(parent.getPath() + parent.getId() + "/")
                 .set(FileItemField.PARENT_ID).toValue(parent.getId());
         fileRepository.updateMulti(fileItemIds, updateQuery, update);
+
+        fileLockService.releaseLockedFileItem(commonIds);
+
         return fileItemIds;
     }
 }
