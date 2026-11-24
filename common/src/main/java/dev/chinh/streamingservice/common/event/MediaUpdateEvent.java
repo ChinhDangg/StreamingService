@@ -253,9 +253,12 @@ public interface MediaUpdateEvent {
             String newParentId,
             String oldParentId,
             String oldIdPath,
+            String newIdPath,
             String oldPath,
             String newPath,
-            String fileType
+            String fileType,
+            boolean isTrash, // is a trash event
+            boolean toTrash // moving into trash or out of trash
     ) implements MediaUpdateEvent {}
 
     record FilesMovedToTrash(
@@ -271,7 +274,9 @@ public interface MediaUpdateEvent {
 
     record FilesMoved(
             String userId,
-            List<FileMoved> fileMoves
+            List<FileMoved> fileMoves,
+            boolean isTrash, // is a trash event
+            boolean toTrash // moving into trash or out of trash
     ) implements MediaUpdateEvent {}
 
     record FileMoved(

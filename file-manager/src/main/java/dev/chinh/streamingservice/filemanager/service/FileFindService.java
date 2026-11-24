@@ -54,7 +54,7 @@ public class FileFindService {
     public FileSearchResult findFilesInTrash(String userId, String cursorStr, SortBy sortBy, Sort.Direction sortOrder) {
         Window<FileSystemItem> window = fileRepository.findByUserIdAndParentId(
                 userId,
-                fileTrashService.getTRASH_FOLDER_ID(),
+                fileTrashService.getTrashDirId(),
                 getSort(sortBy, sortOrder),
                 searchResultLimit,
                 getFindingCursor(cursorStr)
@@ -62,7 +62,7 @@ public class FileFindService {
         List<FileSystemItem> itemInTrash = getUpdatedThumbnailUrl(userId, window.getContent());
 
         return new FileSearchResult(
-                fileTrashService.getTRASH_FOLDER_ID(),
+                fileTrashService.getTrashDirId(),
                 FileTrashService.TRASH_NAME,
                 itemInTrash,
                 encodeCursor(getNextCursor(window)),

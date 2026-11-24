@@ -1,0 +1,69 @@
+###
+@file_host = http://localhost:8083
+
+###
+#@no-log
+GET {{file_host}}/api/file/root
+
+###
+#@no-log
+GET {{file_host}}/api/file/trash
+
+###
+#@no-log
+GET {{file_host}}/api/file/dir?id=6b053bd0c49e37fb37b4e642
+
+###
+#@no-log
+POST {{file_host}}/api/file/trash
+Content-Type: application/json
+
+[
+  "6b053bd0c49e37fb37b4e642"
+]
+
+###
+#@no-log
+POST {{file_host}}/api/file/restore
+Content-Type: application/json
+
+[
+  "6b053bd0c49e37fb37b4e642"
+]
+
+###
+#@no-log
+DELETE {{file_host}}/api/file/6b053bd0c49e37fb37b4e642
+
+
+###
+#@no-log
+POST {{file_host}}/api/file/folder
+Content-Type: application/json
+
+{
+  "parentId": "6b03f3c59ad25c1561566ba6",
+  "name": "Untitled Folder 3"
+}
+
+###
+#@no-log
+PUT {{file_host}}/api/file/move
+Content-Type: application/json
+
+{
+  "fileId": "6b053bd9c49e37fb37b4e643",
+  "parentId": "6b053bd0c49e37fb37b4e642"
+}
+
+### # Move to root dir, change the fileId only
+#@no-log
+PUT {{file_host}}/api/file/move
+Content-Type: application/json
+
+{
+  "fileId": "6b03f4d3ebc224fb9f201be0",
+  "parentId": "6b03f3c59ad25c1561566ba6"
+}
+
+

@@ -29,8 +29,7 @@ import java.util.stream.Collectors;
 public class FileTrashService {
 
     public static final String TRASH_NAME = "Trash";
-    public static final String TRASH_PATH_NAME = "__TRASH__";
-    public static final String TRASH_PATH = "/" + TRASH_PATH_NAME + "/";
+    public static final String TRASH_PATH = "/__TRASH__/";
     public static final String TRASH_START_POSTFIX = ".trash_";
     private static String TRASH_FOLDER_ID = null;
 
@@ -60,12 +59,20 @@ public class FileTrashService {
         for (FileSystemItem item : items) {
             notCheckedIds.remove(item.getId());
             itemsMap.put(item.getId(), item);
-            if (item.getParentId().equals(getTRASH_FOLDER_ID()))
+            if (FileUtilService.containsInPath(item.getPath(), getTrashDirId()))
                 alreadyInTrash.add(item.getId());
             else {
                 notInTrash.add(item.getId());
                 allNotInTrashParentItemPaths.append(item.getPath());
             }
+        }
+
+        for (String notInTrashId : notInTrash) {
+            Set<String> currentItemPathIds = fileUtilService.getCommonIds(itemsMap.get(notInTrashId).getPath());
+            boolean parentIsMovingToTrashToo = !Collections.disjoint(currentItemPathIds, notInTrash);
+            // item in trash also has parent (dir) moving to trash too, omit the item from moving to trash and let the parent move to trash which will include the item too
+            if (parentIsMovingToTrashToo)
+                notInTrash.remove(notInTrashId);
         }
 
         if (notInTrash.isEmpty())
@@ -135,11 +142,16 @@ public class FileTrashService {
         StringBuilder allInTrashParentItemPaths = new StringBuilder();
         Set<String> alreadyInTrash = new HashSet<>();
         Set<String> notInTrash = new HashSet<>();
+        Set<String> notRestorable = new HashSet<>();
         HashMap<String, FileSystemItem> itemsMap = new HashMap<>(items.size());
         for (FileSystemItem item : items) {
             notCheckedIds.remove(item.getId());
             itemsMap.put(item.getId(), item);
-            if (item.getParentId().equals(getTRASH_FOLDER_ID())) {
+            if (FileUtilService.containsInPath(item.getPath(), getTrashDirId())) {
+                if ((targetParent.isEmpty() && item.getOldParentId() == null)) {
+                    notRestorable.add(item.getId());
+                    continue;
+                }
                 alreadyInTrash.add(item.getId());
                 allInTrashParentItemPaths.append(item.getPath());
             }
@@ -147,8 +159,24 @@ public class FileTrashService {
                 notInTrash.add(item.getId());
         }
 
+        for (String alreadyInTrashId : alreadyInTrash) {
+            Set<String> currentItemPathIds = fileUtilService.getCommonIds(itemsMap.get(alreadyInTrashId).getPath());
+            boolean parentIsMovingOutOfTrashToo = !Collections.disjoint(currentItemPathIds, alreadyInTrash);
+            // item in trash also has parent (dir) moving out of trash too, omit the item and let the parent move out of trash which will include the item too
+            if (parentIsMovingOutOfTrashToo)
+                alreadyInTrash.remove(alreadyInTrashId);
+        }
+
+        List<String> message = new ArrayList<>(List.of("Moving " + alreadyInTrash.size() + " files out of trash"));
+        if (!notInTrash.isEmpty())
+            message.add(notInTrash.size() + " files are not in trash");
+        if (!notCheckedIds.isEmpty())
+            message.add(notCheckedIds.size() + " files not found");
+        if (!notRestorable.isEmpty())
+            message.add(notRestorable.size() + " files not restorable as unknown parent");
+
         if (alreadyInTrash.isEmpty())
-            return List.of("No files are in trash");
+            return message;
 
         Set<String> allParentIdsInPaths = fileUtilService.getCommonIds(allInTrashParentItemPaths.toString());
         Map<String, Set<FileStatus>> parentIgnoreStatus = allParentIdsInPaths.stream()
@@ -177,6 +205,8 @@ public class FileTrashService {
                 return false;
             });
         }
+        if (!lockedFileMessage.isEmpty())
+            message.addAll(lockedFileMessage);
 
         List<String> destinationNameConflictMessage = new ArrayList<>();
         var targetParentFileItem = targetParent.map(s -> fileUtilService.findById(userId, s, true)).orElse(null);
@@ -194,6 +224,8 @@ public class FileTrashService {
             }
             return false;
         });
+        if (!destinationNameConflictMessage.isEmpty())
+            message.addAll(destinationNameConflictMessage);
 
         if (!alreadyInTrash.isEmpty()) {
             fileLockService.lockFileItem(userId, alreadyInTrash, Collections.emptyMap());
@@ -206,15 +238,6 @@ public class FileTrashService {
             ));
         }
 
-        List<String> message = new ArrayList<>(List.of("Moving " + alreadyInTrash.size() + " files out of trash"));
-        if (!notInTrash.isEmpty())
-            message.add(notInTrash.size() + " files are not in trash");
-        if (!notCheckedIds.isEmpty())
-            message.add(notCheckedIds.size() + " files not found");
-        if (!lockedFileMessage.isEmpty())
-            message.addAll(lockedFileMessage);
-        if (!destinationNameConflictMessage.isEmpty())
-            message.addAll(destinationNameConflictMessage);
         return message;
     }
 
@@ -222,7 +245,7 @@ public class FileTrashService {
     public void initiateDeleteFile(String userId, String fileId) {
         FileSystemItem item = fileUtilService.getFileSystemItem(userId, fileId, false);
 
-        if (!item.getParentId().equals(getTRASH_FOLDER_ID())) {
+        if (!item.getParentId().equals(getTrashDirId())) {
             throw new IllegalArgumentException("File is not in trash");
         }
 
@@ -251,7 +274,7 @@ public class FileTrashService {
                 userId,
                 new MediaUpdateEvent.FileDeleted(userId,
                         item.getId(),
-                        fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(item, true)),
+                        fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(item.getPath() + item.getId(), true, Optional.of(Map.of(getTrashDirId(), "")))),
                         FileType.isNotDir(item.getFileType()),
                         FileType.convertFileTypeToMediaType(item.getFileType()),
                         null
@@ -265,7 +288,7 @@ public class FileTrashService {
         if (item == null) {
             throw new IllegalArgumentException("Media file not found: " + mediaId);
         }
-        if (!item.getParentId().equals(getTRASH_FOLDER_ID())) {
+        if (!item.getParentId().equals(getTrashDirId())) {
             throw new IllegalArgumentException("Media File is not in trash");
         }
 
@@ -291,7 +314,7 @@ public class FileTrashService {
                 new MediaUpdateEvent.FileDeleted(
                         userId,
                         item.getId(),
-                        fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(item, true)),
+                        fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(item.getPath() + item.getId(), true, Optional.of(Map.of(getTrashDirId(), "")))),
                         FileType.isNotDir(item.getFileType()),
                         FileType.convertFileTypeToMediaType(item.getFileType()),
                         item.getMId()
@@ -307,7 +330,7 @@ public class FileTrashService {
     }
 
     public boolean itemIsInTrash(String itemPath) {
-        return FileUtilService.containsInPath(itemPath, getTRASH_FOLDER_ID());
+        return FileUtilService.containsInPath(itemPath, getTrashDirId());
     }
 
     public void createTrashFolder() {
@@ -326,7 +349,11 @@ public class FileTrashService {
         if (!result.wasAcknowledged()) throw new RuntimeException("Failed to create trash folder");
     }
 
-    public String getTRASH_FOLDER_ID() {
+    public String getTrashDirIdAsPath() {
+        return "/" + getTrashDirId() + "/";
+    }
+
+    public String getTrashDirId() {
         if (TRASH_FOLDER_ID != null) return TRASH_FOLDER_ID;
         Query query = new Query(Criteria
                 .where(FileItemField.NAME).is(TRASH_NAME)
@@ -342,7 +369,7 @@ public class FileTrashService {
     }
 
     public FileSystemItem getTrashFileSystemItem() {
-        return fileCacheService.getFileCache(getTRASH_FOLDER_ID(), (trashDirId) -> {
+        return fileCacheService.getFileCache(getTrashDirId(), (trashDirId) -> {
             Query query = new Query(Criteria
                     .where("id").is(trashDirId)
             );

@@ -7,6 +7,7 @@ import dev.chinh.streamingservice.filemanager.constant.SortBy;
 import dev.chinh.streamingservice.filemanager.service.FileTrashService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Sort;
@@ -82,6 +83,8 @@ public class FileManagerController {
                                       @RequestParam(required = false, name = "by") SortBy sortBy,
                                       @RequestParam(required = false, name = "order") Sort.Direction sortOrder,
                                       @AuthenticationPrincipal Jwt jwt) {
+        if (sortBy == null) sortBy = SortBy.NAME;
+        if (sortOrder == null) sortOrder = Sort.Direction.ASC;
         return ResponseEntity.ok(FileResponse.ok(fileFindService.findFilesInTrash(jwt.getSubject(), pageCursor, sortBy, sortOrder)));
     }
 
@@ -122,12 +125,18 @@ public class FileManagerController {
     public record MoveFileRequest(@NotBlank @Size(max = 30) String fileId, @NotBlank @Size(max = 30) String parentId) {}
     @PutMapping("/move")
     public ResponseEntity<FileResponse<?>> moveFile(@RequestBody @Valid MoveFileRequest request, @AuthenticationPrincipal Jwt jwt) {
-        return ResponseEntity.ok().body(FileResponse.ok(fileService.initiateMoveFileItem(jwt.getSubject(), request.fileId, request.parentId)));
+        var movedResult = fileService.initiateMoveFileItem(jwt.getSubject(), request.fileId, request.parentId);
+        return ResponseEntity.ok().body(FileResponse.ok(movedResult.getFirst(), movedResult.getSecond()));
     }
 
+    public record DownloadFileRequest(
+            @NotEmpty
+            @Size(max = 25, message = "Cannot process more than 25 files at once")
+            List<@NotBlank String> fileIds
+    ) {}
 
-    @GetMapping("/download")
-    public ResponseEntity<FileResponse<?>> getFileObjectUrl(@RequestBody @Size(max = 25) List<String> fileId, @AuthenticationPrincipal Jwt jwt) {
-        return ResponseEntity.ok().body(FileResponse.ok(fileService.getFileObjectUrl(jwt.getSubject(), fileId)));
+    @PostMapping("/download")
+    public ResponseEntity<FileResponse<?>> getFileObjectUrl(@Valid @RequestBody DownloadFileRequest request, @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok().body(FileResponse.ok(fileService.getFileObjectUrl(jwt.getSubject(), request.fileIds)));
     }
 }

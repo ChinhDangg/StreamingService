@@ -96,10 +96,7 @@ public class FileUtilService {
      *  need the returning path to start and end with "/"
      */
     public String getPathForFileItem(String parentPath, String currentPath) {
-        String path = OSUtil.normalizePath(parentPath, currentPath + "/");
-        if (path.startsWith(getROOT_PATH()))
-            return path;
-        return getROOT_PATH() + path;
+        return OSUtil.normalizePath(parentPath, currentPath + "/");
     }
 
     public FileSystemItem findByMId(String userId, long mId) {
@@ -189,7 +186,7 @@ public class FileUtilService {
         return ROOT_FOLDER_ID;
     }
 
-    private String getROOT_PATH() {
+    public String getROOT_PATH() {
         if (ROOT_PATH != null) return ROOT_PATH;
         ROOT_PATH = "/" + getROOT_FOLDER_ID() + "/";
         return ROOT_PATH;

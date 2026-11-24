@@ -53,15 +53,19 @@ public class FileService {
     public record DownloadFileInfo(String name, Long size, String url) {}
     public List<DownloadFileInfo> getFileObjectUrl(String userId, List<String> fileId) {
         var items = fileUtilService.getItemInIds(fileId, true,
-                Criteria.where(FileItemField.USER_ID).is(userId),
-                f -> !f.getUserId().equals(Long.parseLong(userId))
+                Criteria.where(FileItemField.USER_ID).is(Long.parseLong(userId)),
+                f -> f.getUserId().equals(Long.parseLong(userId))
         );
         List<DownloadFileInfo> downloadResult = new ArrayList<>();
         for (var item : items) {
             if (!FileType.isNotDir(item.getFileType()))
                 continue;
             String objectWithoutUserId = ContentMetaData.removeUserIdDirFromObjectKey(userId, item.getObjectName());
-            downloadResult.add(new DownloadFileInfo(item.getName(), item.getSize(), "/stream/object/" + UriUtils.encodePathSegment(item.getBucket(), StandardCharsets.UTF_8) + "/" + UriUtils.encodePath(objectWithoutUserId, StandardCharsets.UTF_8)));
+            downloadResult.add(new DownloadFileInfo(
+                    item.getName(),
+                    item.getSize(),
+                    "/stream/object/" + UriUtils.encodePathSegment(item.getBucket(), StandardCharsets.UTF_8)
+                            + "/" + UriUtils.encodePath(objectWithoutUserId, StandardCharsets.UTF_8)));
         }
         return downloadResult;
     }
@@ -251,7 +255,7 @@ public class FileService {
         FileSystemItem item = FileSystemItem.builder()
                 .userId(Long.parseLong(userId))
                 .parentId(parentId)
-                .path(parent.getPath() + parentId + "/")
+                .path(fileUtilService.getPathForFileItem(parent.getPath(), parentId))
                 .fileType(FileType.DIR)
                 .name(newFolderName)
                 .uploadDate(Instant.now())
@@ -311,7 +315,7 @@ public class FileService {
         if (item.getParentId().equals(newParentId)) {
             throw new IllegalArgumentException("Item is already in parent directory: " + newParentId);
         }
-        if (newParentId.equals(fileTrashService.getTRASH_FOLDER_ID())) {
+        if (newParentId.equals(fileTrashService.getTrashDirId())) {
             return Pair.of(Optional.empty(), fileTrashService.moveToTrash(userId, List.of(fileId)));
         }
         FileSystemItem newParent = fileUtilService.findById(userId, newParentId, false);
@@ -327,7 +331,7 @@ public class FileService {
         if (newParent.getPath().contains(item.getId())) {
             throw new IllegalArgumentException("Cannot move item to a child of itself");
         }
-        if (item.getParentId().equals(fileTrashService.getTRASH_FOLDER_ID())) {
+        if (item.getParentId().equals(fileTrashService.getTrashDirId())) {
             return Pair.of(Optional.empty(), fileTrashService.moveOutOfTrash(userId, List.of(fileId), Optional.of(newParent.getId())));
         }
         Set<String> parentIds = fileUtilService.getCommonIds(newParent.getPath() + newParent.getId());
@@ -345,23 +349,11 @@ public class FileService {
 
         Update update = new Update()
                 .set(FileItemField.PARENT_ID, newParentId)
-                .set(FileItemField.PATH, newParent.getPath() + newParent.getId() + "/");
+                .set(FileItemField.PATH, fileUtilService.getPathForFileItem(newParent.getPath(), newParent.getId()));
 
         if (!FileType.isNotDir(item.getFileType())) { // if a directory
             fileLockService.lockFileItem(userId, commonIds, parentIds.stream().collect(Collectors.toMap(id -> id, _ -> FileStatus.BEING_MOVED_INTO)));
             fileCacheService.invalidateFileCache(commonIds);
-
-            publisher.publishEvent(new FileEventProducer.EventWrapper(
-                    EventTopics.MEDIA_FILE_AND_BACKUP_TOPIC,
-                    userId,
-                    new MediaUpdateEvent.DirectoryMoved(
-                            userId, fileId, newParentId,
-                            item.getParentId(), item.getPath(), // old parent id, and old path
-                            fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(item, true)),
-                            fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(newParent, true)),
-                            item.getFileType().name()
-                    )
-            ));
 
             if (item.getFileType() == FileType.ALBUM) {
                 FileSystemItem oldParent = fileUtilService.findById(userId, item.getParentId(), true);
@@ -382,19 +374,43 @@ public class FileService {
                     update.set(FileItemField.FILE_TYPE, FileType.DIR);
                 }
             }
+        }
+
+        FileSystemItem moved = fileRepository.findAndModifyById(fileId, update);
+        if (moved == null)
+            return Pair.of(Optional.empty(), List.of("Failed to move, try again"));
+
+        if (!FileType.isNotDir(item.getFileType())) { // if a directory
+            publisher.publishEvent(new FileEventProducer.EventWrapper(
+                    EventTopics.MEDIA_FILE_AND_BACKUP_TOPIC,
+                    userId,
+                    new MediaUpdateEvent.DirectoryMoved(
+                            userId, fileId, newParentId,
+                            item.getParentId(), // old parent id,
+                            item.getPath(), // old path
+                            fileUtilService.getPathForFileItem(newParent.getPath(), newParent.getId()), // new pah
+                            fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(item, true)),
+                            fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(moved, true)),
+                            item.getFileType().name(),
+                            false, false
+                    )
+            ));
         } else {
             publisher.publishEvent(new FileEventProducer.EventWrapper(
                     EventTopics.MEDIA_BACKUP_TOPIC,
                     userId,
-                    new MediaUpdateEvent.FileMoved(
-                            fileId, newParent.getId(), fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(item, true)), fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(newParent, true))
+                    new MediaUpdateEvent.FilesMoved(
+                            userId,
+                            List.of(new MediaUpdateEvent.FileMoved(fileId, newParent.getId(),
+                                    fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(item, true)),
+                                    fileUtilService.addUserIdToPathStart(userId, fileUtilService.getFullPathInName(moved, true))
+                            )),
+                            false, false
                     )
             ));
         }
 
-        FileSystemItem moved = fileRepository.findAndModifyById(fileId, update);
-
-        if (moved != null && (item.getFileType() == FileType.IMAGE || item.getThumbnail() != null)) {
+        if (item.getFileType() == FileType.IMAGE || item.getThumbnail() != null) {
             String thumbnailPath = ThumbnailService.getThumbnailPath(
                     ThumbnailService.getThumbnailParentPath(),
                     item.getMId() == null ? item.getId() : item.getMId().toString(),
@@ -403,7 +419,7 @@ public class FileService {
             moved.setThumbnail(thumbnailPath);
         }
 
-        return Pair.of(Optional.ofNullable(moved), List.of());
+        return Pair.of(Optional.of(moved), List.of());
     }
 
     @Retryable(

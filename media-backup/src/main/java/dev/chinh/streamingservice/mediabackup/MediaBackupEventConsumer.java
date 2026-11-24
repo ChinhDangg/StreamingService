@@ -1,6 +1,5 @@
 package dev.chinh.streamingservice.mediabackup;
 
-import dev.chinh.streamingservice.common.OSUtil;
 import dev.chinh.streamingservice.common.data.ContentMetaData;
 import dev.chinh.streamingservice.common.event.EventTopics;
 import dev.chinh.streamingservice.common.event.MediaUpdateEvent;
@@ -27,9 +26,7 @@ import java.nio.file.*;
 public class MediaBackupEventConsumer {
 
     private final MinIOService minIOService;
-
-    @Value( "${media.backup.location}")
-    private String MEDIA_BACKUP_LOCATION;
+    private final MediaBackupUtil mediaBackupUtil;
 
     @Value("${backup.enabled}")
     private String backupEnabled;
@@ -37,7 +34,7 @@ public class MediaBackupEventConsumer {
     private void onCreateFile(MediaUpdateEvent.FileCreated event) throws Exception {
         log.info("Received create backup file event: {}", event.fileName());
         try {
-            String target = addBackupLocationToPath(addRootToPath(event.userId() + "/" + event.fileName()));
+            String target = mediaBackupUtil.addRootToPath(event.userId() + "/" + event.fileName());
             Path targetPath = Paths.get(target);
             if (Files.exists(targetPath)) {
                 log.error("File already exists: {}", target);
@@ -62,7 +59,7 @@ public class MediaBackupEventConsumer {
     private void onDeleteFile(MediaUpdateEvent.FileDeleted event) throws IOException {
         log.info("Received delete backup file: {}", event.fileName());
         try {
-            Path path = Path.of(addBackupLocationToPath(addRootToPath(event.fileName())));
+            Path path = Path.of(mediaBackupUtil.addTrashDirToPath(event.fileName()));
             if (event.isNotDirectory()) {
                 Files.deleteIfExists(path);
             } else {
@@ -125,7 +122,7 @@ public class MediaBackupEventConsumer {
 
     private void createThumbnailBackup(String newThumbnail) throws Exception {
         log.info("Received thumbnail create backup event: {}", newThumbnail);
-        String thumbnail = addBackupLocationToPath(ContentMetaData.THUMBNAIL_BUCKET + "/" + newThumbnail);
+        String thumbnail = mediaBackupUtil.addThumbnailDirToPath(newThumbnail);
         Path thumbnailPath = Paths.get(thumbnail);
 
         try (InputStream inputStream = minIOService.getFile(ContentMetaData.THUMBNAIL_BUCKET, newThumbnail)){
@@ -143,7 +140,7 @@ public class MediaBackupEventConsumer {
     private void deleteThumbnailBackup(String oldThumbnail) throws IOException {
         log.info("Received thumbnail delete backup event, old: {}", oldThumbnail);
         try {
-            Path path = Paths.get(addBackupLocationToPath(ContentMetaData.THUMBNAIL_BUCKET + "/" + oldThumbnail));
+            Path path = Paths.get(mediaBackupUtil.addTrashDirToPath(oldThumbnail));
             log.info("Deleted: {}", Files.deleteIfExists(path));
         } catch (IOException e) {
             log.error("Failed to delete thumbnail file: {}", oldThumbnail);
@@ -154,8 +151,7 @@ public class MediaBackupEventConsumer {
     private void onCreateDirectory(MediaUpdateEvent.DirectoryCreated event) throws IOException {
         log.info("Received create directory: {} {}", event.fileId(), event.dirPath());
         try {
-            String dirPath = addRootToPath(event.dirPath());
-            Path targetParent = Paths.get(addBackupLocationToPath(dirPath));
+            Path targetParent = Paths.get(mediaBackupUtil.addRootToPath(event.dirPath()));
             if (Files.notExists(targetParent)) {
                 Files.createDirectories(targetParent);
             }
@@ -168,12 +164,12 @@ public class MediaBackupEventConsumer {
     private void onRenameFile(MediaUpdateEvent.FileRenamed event) throws Exception {
         log.info("Received rename file: {}", event.fileId());
         try {
-            String basePath = addRootToPath(event.filePath());
+            String basePath = mediaBackupUtil.addRootToPath(event.filePath());
             int lastSlash = basePath.lastIndexOf("/");
-            Path source = Paths.get(addBackupLocationToPath(basePath));
-            Path target = Paths.get(addBackupLocationToPath(
+            Path source = Paths.get(basePath);
+            Path target = Paths.get(
                     basePath.substring(0, lastSlash == -1 ? basePath.length() : lastSlash) + "/" + event.newFileName()
-            ));
+            );
             Files.move(source, target);
         } catch (Exception e) {
             log.error("Failed to rename file: {} : {}", event.fileId(), e.getMessage());
@@ -184,41 +180,36 @@ public class MediaBackupEventConsumer {
     private void onMoveDirectory(MediaUpdateEvent.DirectoryMoved event) throws Exception {
         log.info("Received move directory: {}, old: {}, new: {}", event.fileId(), event.oldPath(), event.newPath());
         try {
-            moveFile(event.oldPath(), event.newPath());
+            moveFile(event.userId(), event.oldPath(), event.newPath(), event.isTrash(), event.toTrash());
         } catch (Exception e) {
             log.error("Failed to move directory: {} : {}", event.fileId(), e.getMessage());
             throw e;
         }
     }
 
-    private void onMoveFile(MediaUpdateEvent.FileMoved event) throws Exception {
-        log.info("Received move file: {}, old: {}, new: {}", event.fileId(), event.oldPath(), event.newPath());
-        try {
-            moveFile(event.oldPath(), event.newPath());
-        } catch (Exception e) {
-            log.error("Failed to move file: {} : {}", event.fileId(), e.getMessage());
-            throw e;
+    private void onMoveFiles(MediaUpdateEvent.FilesMoved event) throws Exception {
+        log.info("Received move files: is trash: {}, is to trash: {}", event.isTrash(), event.toTrash());
+        for (var fileMoveEvent : event.fileMoves()) {
+            moveFile(event.userId(), fileMoveEvent.oldPath(), fileMoveEvent.newPath(), event.isTrash(), event.toTrash());
         }
     }
 
-    private void moveFile(String oldPath, String newPath) throws Exception {
-        oldPath = addRootToPath(oldPath);
-        newPath = addRootToPath(newPath);
-        Path source = Paths.get(addBackupLocationToPath(oldPath));
-        Path target = Paths.get(addBackupLocationToPath(newPath));
+    private void moveFile(String userId, String oldPath, String newPath, boolean isTrash, boolean toTrash) throws Exception {
+        if (isTrash) {
+            Path userDirInTrash = Paths.get(mediaBackupUtil.addTrashDirToPath(userId));
+            if (Files.notExists(userDirInTrash)) {
+                Files.createDirectories(userDirInTrash);
+            }
+            oldPath = toTrash ? mediaBackupUtil.addRootToPath(oldPath) : mediaBackupUtil.addTrashDirToPath(oldPath);
+            newPath = toTrash ? mediaBackupUtil.addTrashDirToPath(newPath) : mediaBackupUtil.addRootToPath(newPath);
+        } else {
+            oldPath = mediaBackupUtil.addRootToPath(oldPath);
+            newPath = mediaBackupUtil.addRootToPath(newPath);
+        }
+        Path source = Paths.get(oldPath);
+        Path target = Paths.get(newPath);
         log.info("{} -> {}", source, target);
-        Files.move(source, target.resolve(source.getFileName()));
-    }
-
-    private String addRootToPath(String path) {
-        if (path.startsWith(ContentMetaData.MEDIA_BUCKET)) {
-            return path;
-        }
-        return ContentMetaData.MEDIA_BUCKET + "/" + path;
-    }
-
-    private String addBackupLocationToPath(String path) {
-        return OSUtil.normalizePath(MEDIA_BACKUP_LOCATION, path);
+        Files.move(source, target);
     }
 
 
@@ -252,7 +243,7 @@ public class MediaBackupEventConsumer {
                 case MediaUpdateEvent.DirectoryCreated e -> onCreateDirectory(e);
                 case MediaUpdateEvent.FileRenamed e -> onRenameFile(e);
                 case MediaUpdateEvent.DirectoryMoved e -> onMoveDirectory(e);
-                case MediaUpdateEvent.FileMoved e -> onMoveFile(e);
+                case MediaUpdateEvent.FilesMoved e -> onMoveFiles(e);
                 default ->
                     // unknown event type → log and skip
                         log.error("Unknown MediaUpdateEvent type: {}", event.getClass());
@@ -275,7 +266,7 @@ public class MediaBackupEventConsumer {
     )
     public void handleDlq(@Payload MediaUpdateEvent event,
                           Acknowledgment ack,
-                          @Header(name = KafkaHeaders.DLT_EXCEPTION_MESSAGE, required = false) byte[] errorMessage) throws Exception {
+                          @Header(name = KafkaHeaders.DLT_EXCEPTION_MESSAGE, required = false) byte[] errorMessage) {
         log.info("======= DLQ EVENT DETECTED =======");
         System.out.printf("Error Message: %s\n", errorMessage == null ? "No error message found" : new String(errorMessage));
 
@@ -306,8 +297,8 @@ public class MediaBackupEventConsumer {
                     log.info("Backup DLQ: Received rename file: {}", e.fileId());
             case MediaUpdateEvent.DirectoryMoved e ->
                     log.info("Backup DLQ: Received move directory: {}, old: {}, new: {}", e.fileId(), e.oldPath(), e.newPath());
-            case MediaUpdateEvent.FileMoved e ->
-                    log.info("Backup DLQ: Received move file: {}, old: {}, new: {}", e.fileId(), e.oldPath(), e.newPath());
+            case MediaUpdateEvent.FilesMoved e ->
+                    log.info("Backup DLQ: Received move files: is trash: {}, is to trash: {}", e.isTrash(), e.toTrash());
             default -> {
                 log.error("Backup DLQ: Unknown MediaUpdateEvent type: {}", event.getClass());
                     //ack.acknowledge(); // ack on poison event to skip it

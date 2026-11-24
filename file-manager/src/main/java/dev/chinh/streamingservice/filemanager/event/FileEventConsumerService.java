@@ -45,10 +45,9 @@ public class FileEventConsumerService {
 
     @Transactional
     public void handleCreateFile(MediaUpdateEvent.FileCreated event) {
-        String rootId = fileUtilService.getROOT_FOLDER_ID();
-        StringBuilder currentPath = new StringBuilder("/" + rootId + "/");
+        StringBuilder currentPath = new StringBuilder(fileUtilService.getROOT_PATH());
         String[] parts = event.fileName().split("/");
-        String parentId = rootId;
+        String parentId = fileUtilService.getROOT_FOLDER_ID();
         if (parts.length > 1) {
             for (int i = 0; i < parts.length - 1; i++) {
                 ApplicationConfig.DirectoryCached directoryCached = directoryCacheService.getCachedOrCreateDirectory(parts[i], parentId, currentPath.toString(), event.userId());
@@ -448,11 +447,10 @@ public class FileEventConsumerService {
         List<String> dirItemIds = new ArrayList<>();
         Map<String, FileSystemItem> fileItemMap = new HashMap<>();
         for (FileSystemItem item : items) {
-            if (FileType.isNotDir(item.getFileType())) {
+            if (FileType.isNotDir(item.getFileType()))
                 fileItemIds.add(item.getId());
-            } else {
+            else
                 dirItemIds.add(item.getId());
-            }
             fileItemMap.put(item.getId(), item);
         }
 
@@ -464,44 +462,49 @@ public class FileEventConsumerService {
                 )
                 .set(FileItemField.OLD_PARENT_ID).toValueOf(FileItemField.PARENT_ID);
 
-        Optional<Map<String, String>> trashPathToNameHelper = Optional.of(Map.of(FileTrashService.TRASH_PATH_NAME, fileUtilService.addUserIdToPathEnd(event.userId(), FileTrashService.TRASH_NAME)));
+        Optional<Map<String, String>> trashIdToNameHelper = Optional.of(Map.of(fileTrashService.getTrashDirId(), ""));
 
         if (!fileItemIds.isEmpty()) {
             Map<String, String> fileIdToOldPathMap = new HashMap<>();
             fileItemIds.forEach(id -> fileIdToOldPathMap.put(
                     id,
-                    fileUtilService.getFullPathInName(fileItemMap.get(id).getPath() + fileItemMap.get(id).getId(), true, trashPathToNameHelper)));
+                    fileUtilService.addUserIdToPathStart(event.userId(), fileUtilService.getFullPathInName(fileItemMap.get(id).getPath() + fileItemMap.get(id).getId(), true, trashIdToNameHelper))));
 
-            var movedFileIds = moveFiles(event.userId(), fileItemIds, fileTrashService.getTRASH_FOLDER_ID(), nameUpdate);
+            UnaryOperator<AggregationUpdate> extendedUpdate = update ->
+                    nameUpdate.apply(update)
+                            .set(FileItemField.PATH).toValue(fileTrashService.getTrashDirIdAsPath());
+            var movedFileIds = moveFiles(event.userId(), fileItemIds, fileTrashService.getTrashDirId(), extendedUpdate);
 
             var movedItem = fileUtilService.getItemInIds(movedFileIds, true, null, null);
             List<MediaUpdateEvent.FileMoved> filesMovedEvent = movedItem.stream().map(i ->
                     new MediaUpdateEvent.FileMoved(
                             i.getId(),
-                            fileTrashService.getTRASH_FOLDER_ID(),
+                            fileTrashService.getTrashDirId(),
                             fileIdToOldPathMap.get(i.getId()),
-                            fileUtilService.getFullPathInName(i.getPath() + i.getId(), true, trashPathToNameHelper)
+                            fileUtilService.addUserIdToPathStart(event.userId(), fileUtilService.getFullPathInName(i.getPath() + i.getId(), true, trashIdToNameHelper))
                     )
             ).toList();
 
-//            publisher.publishEvent(new FileEventProducer.EventWrapper(
-//                    EventTopics.MEDIA_BACKUP_TOPIC,
-//                    event.userId(),
-//                    new MediaUpdateEvent.FilesMoved(
-//                            event.userId(),
-//                            filesMovedEvent
-//                    )
-//            ));
+            publisher.publishEvent(new FileEventProducer.EventWrapper(
+                    EventTopics.MEDIA_BACKUP_TOPIC,
+                    event.userId(),
+                    new MediaUpdateEvent.FilesMoved(
+                            event.userId(),
+                            filesMovedEvent,
+                            true,
+                            true
+                    )
+            ));
         }
         if (!dirItemIds.isEmpty()) {
             for (String dirId : dirItemIds) {
                 var currentDir = fileItemMap.get(dirId);
-                var oldDirPathName = fileUtilService.addUserIdToPathStart(event.userId(), fileUtilService.getFullPathInName(currentDir.getPath() + currentDir.getId(), true, trashPathToNameHelper));
+                var oldDirPathName = fileUtilService.addUserIdToPathStart(event.userId(), fileUtilService.getFullPathInName(currentDir.getPath() + currentDir.getId(), true, trashIdToNameHelper));
 
                 AggregationUpdate update = AggregationUpdate.update();
                 update = nameUpdate.apply(update);
-                update.set(FileItemField.PARENT_ID).toValue(fileTrashService.getTRASH_FOLDER_ID())
-                        .set(FileItemField.PATH).toValue(fileTrashService.getTrashFileSystemItem().getPath());
+                update.set(FileItemField.PARENT_ID).toValue(fileTrashService.getTrashDirId())
+                        .set(FileItemField.PATH).toValue(fileTrashService.getTrashDirIdAsPath());
 
                 var updatedMovingDirOnly = fileRepository.findAndModify(
                         new Query(Criteria
@@ -510,24 +513,23 @@ public class FileEventConsumerService {
                         FindAndModifyOptions.options().returnNew(true),
                         update
                 );
-                String newDirPathName = fileUtilService.getFullPathInName(updatedMovingDirOnly.getPath() + updatedMovingDirOnly.getId(), true, trashPathToNameHelper);
-
-                System.out.println("Checking dir path name: ");
-                System.out.println(oldDirPathName);
-                System.out.println(newDirPathName);
+                String newDirPathName = fileUtilService.addUserIdToPathStart(event.userId(), fileUtilService.getFullPathInName(updatedMovingDirOnly.getPath() + updatedMovingDirOnly.getId(), true, trashIdToNameHelper));
 
                 var dirMoveEvent = new MediaUpdateEvent.DirectoryMoved(
                         event.userId(),
                         currentDir.getId(),
-                        fileTrashService.getTRASH_FOLDER_ID(),
+                        fileTrashService.getTrashDirId(),
                         currentDir.getParentId(),
                         currentDir.getPath(),
+                        updatedMovingDirOnly.getPath(),
                         oldDirPathName,
-                        FileTrashService.TRASH_PATH + oldDirPathName + FileTrashService.TRASH_START_POSTFIX + currentDir.getId(),
-                        currentDir.getFileType().name()
+                        newDirPathName,
+                        currentDir.getFileType().name(),
+                        true,
+                        true
                 );
                 publisher.publishEvent(new FileEventProducer.EventWrapper(
-                        EventTopics.MEDIA_FILE_TOPIC,
+                        EventTopics.MEDIA_FILE_AND_BACKUP_TOPIC,
                         event.userId(),
                         dirMoveEvent
                 ));
@@ -549,11 +551,10 @@ public class FileEventConsumerService {
             if (event.targetParent().isPresent()) {
                 item.setOldParentId(event.targetParent().get());
             }
-            if (FileType.isNotDir(item.getFileType())) {
+            if (FileType.isNotDir(item.getFileType()))
                 fileItemIds.add(item.getId());
-            } else {
+            else
                 dirItemIds.add(item.getId());
-            }
             fileItemMap.put(item.getId(), item);
         }
 
@@ -568,7 +569,7 @@ public class FileEventConsumerService {
                 )
                 .unset(FileItemField.OLD_PARENT_ID);
 
-        Optional<Map<String, String>> trashPathToNameHelper = Optional.of(Map.of(FileTrashService.TRASH_PATH_NAME, fileUtilService.addUserIdToPathEnd(event.userId(), FileTrashService.TRASH_NAME)));
+        Optional<Map<String, String>> trashIdToNameHelper = Optional.of(Map.of(fileTrashService.getTrashDirId(), ""));
 
         if (!fileItemIds.isEmpty()) {
             Map<String, String> fileIdToOldPathMap = new HashMap<>();
@@ -576,7 +577,7 @@ public class FileEventConsumerService {
             Map<String, String> fileIdToOldParentId = new HashMap<>();
             for (String id : fileItemIds) {
                 FileSystemItem currentFile = fileItemMap.get(id);
-                fileIdToOldPathMap.put(id, fileUtilService.getFullPathInName(currentFile.getPath() + currentFile.getId(), true, trashPathToNameHelper));
+                fileIdToOldPathMap.put(id, fileUtilService.addUserIdToPathStart(event.userId(), fileUtilService.getFullPathInName(currentFile.getPath() + currentFile.getId(), true, trashIdToNameHelper)));
                 var oldParentId = fileItemMap.get(id).getOldParentId();
                 sameOldParentToIdList.computeIfAbsent(oldParentId, k -> new ArrayList<>())
                         .add(id);
@@ -594,33 +595,32 @@ public class FileEventConsumerService {
                             i.getId(),
                             fileIdToOldParentId.get(i.getId()), // using old parent id to move back
                             fileIdToOldPathMap.get(i.getId()),  // old path stored before moving (which update the metadata already)
-                            fileUtilService.getFullPathInName(i.getPath() + i.getName(), true, trashPathToNameHelper)
+                            fileUtilService.addUserIdToPathStart(event.userId(), fileUtilService.getFullPathInName(i.getPath() + i.getId(), true, trashIdToNameHelper))
                     )
             ).toList();
 
-            System.out.println("Checking file path name for backup: ");
-            System.out.println(filesMovedEvent);
-
-//            publisher.publishEvent(new FileEventProducer.EventWrapper(
-//                    EventTopics.MEDIA_BACKUP_TOPIC,
-//                    event.userId(),
-//                    new MediaUpdateEvent.FilesMoved(
-//                            event.userId(),
-//                            filesMovedEvent
-//                    )
-//            ));
+            publisher.publishEvent(new FileEventProducer.EventWrapper(
+                    EventTopics.MEDIA_BACKUP_TOPIC,
+                    event.userId(),
+                    new MediaUpdateEvent.FilesMoved(
+                            event.userId(),
+                            filesMovedEvent,
+                            true,
+                            false
+                    )
+            ));
         }
         if (!dirItemIds.isEmpty()) {
             for (String dirId : dirItemIds) {
                 var currentDir = fileItemMap.get(dirId);
-                var oldDirPathName = fileUtilService.getFullPathInName(currentDir.getPath() + currentDir.getId(), true, trashPathToNameHelper);
+                var oldDirPathName = fileUtilService.addUserIdToPathStart(event.userId(), fileUtilService.getFullPathInName(currentDir.getPath() + currentDir.getId(), true, trashIdToNameHelper));
                 FileSystemItem oldParentItem = currentDir.getOldParentId().equals(fileUtilService.getROOT_FOLDER_ID())
                         ? fileUtilService.getRootDirectoryItem()
                         : fileUtilService.findById(event.userId(), currentDir.getOldParentId(), true);
 
                 AggregationUpdate update = AggregationUpdate.update()
                         .set(FileItemField.PARENT_ID).toValue(oldParentItem.getId())
-                        .set(FileItemField.PATH).toValue(oldParentItem.getPath() + oldParentItem.getId() + "/");
+                        .set(FileItemField.PATH).toValue(fileUtilService.getPathForFileItem(oldParentItem.getPath(), oldParentItem.getId()));
                 update = undoNameUpdate.apply(update);
 
                 var updatedMovingDirOnly = fileRepository.findAndModify(
@@ -630,11 +630,7 @@ public class FileEventConsumerService {
                         FindAndModifyOptions.options().returnNew(true),
                         update
                 );
-                var newDirPathName = fileUtilService.addUserIdToPathStart(event.userId(), fileUtilService.getFullPathInName(updatedMovingDirOnly.getPath() + updatedMovingDirOnly.getId(), true, trashPathToNameHelper));
-
-                System.out.println("Checking dir path name: ");
-                System.out.println(oldDirPathName);
-                System.out.println(newDirPathName);
+                var newDirPathName = fileUtilService.addUserIdToPathStart(event.userId(), fileUtilService.getFullPathInName(updatedMovingDirOnly.getPath() + updatedMovingDirOnly.getId(), true, trashIdToNameHelper));
 
                 var dirMoveEvent = new MediaUpdateEvent.DirectoryMoved(
                         event.userId(),
@@ -642,12 +638,15 @@ public class FileEventConsumerService {
                         currentDir.getOldParentId(), // using old parent id to move back
                         currentDir.getParentId(),
                         currentDir.getPath(),
+                        updatedMovingDirOnly.getPath(),
                         oldDirPathName,
                         newDirPathName,
-                        currentDir.getFileType().name()
+                        currentDir.getFileType().name(),
+                        true,
+                        false
                 );
                 publisher.publishEvent(new FileEventProducer.EventWrapper(
-                        EventTopics.MEDIA_FILE_TOPIC,
+                        EventTopics.MEDIA_FILE_AND_BACKUP_TOPIC,
                         event.userId(),
                         dirMoveEvent
                 ));
@@ -666,7 +665,7 @@ public class FileEventConsumerService {
             log.warn("File is not a directory. Skipping... {}", event.fileId());
             return;
         }
-        FileSystemItem newParent = event.newParentId().equals(fileTrashService.getTRASH_FOLDER_ID())
+        FileSystemItem newParent = event.newParentId().equals(fileTrashService.getTrashDirId())
                 ? fileTrashService.getTrashFileSystemItem()
                 : fileUtilService.findById(event.userId(), event.newParentId(), true);
         if (newParent == null) {
@@ -693,8 +692,7 @@ public class FileEventConsumerService {
 
         // needing oldPath since item or source dir path is already updated to reflect changes
         // item is the source directory, we need to get all children and update their paths
-        String childrenIdPrefix = event.oldIdPath() + item.getId() + "/"; // all children in the directory
-        String newIdPrefix = newParent.getPath() + newParent.getId() + "/";
+        String childrenIdPrefix = fileUtilService.getPathForFileItem(event.oldIdPath(), item.getId()); // all children in the directory
 
         String anchoredRegex = "^" + Pattern.quote(childrenIdPrefix);
         Query idQuery = new Query(Criteria.where(FileItemField.PATH).regex(anchoredRegex)).limit(batchSize); // find children
@@ -709,7 +707,7 @@ public class FileEventConsumerService {
                     .set(FileItemField.PATH)
                     .toValue(StringOperators.ReplaceOne.valueOf(FileItemField.PATH)
                             .find(event.oldIdPath()) // find old path prefix and replace with new path prefix
-                            .replacement(newIdPrefix));
+                            .replacement(event.newIdPath()));
             fileRepository.updateMulti(targetIds, updateQuery, update);
         }
 
@@ -744,7 +742,7 @@ public class FileEventConsumerService {
             log.warn("No items found with ids: {}, skipping move", fileIds);
             return new ArrayList<>();
         }
-        FileSystemItem parent = newParentId.equals(fileTrashService.getTRASH_FOLDER_ID())
+        FileSystemItem parent = newParentId.equals(fileTrashService.getTrashDirId())
                 ? fileTrashService.getTrashFileSystemItem()
                 : fileUtilService.findById(userId, newParentId, true);
         if (parent == null) {
@@ -771,12 +769,12 @@ public class FileEventConsumerService {
         }
 
         Query updateQuery = new Query(Criteria.where("id").in(fileItemIds));
-        AggregationUpdate update = AggregationUpdate.update();
+        AggregationUpdate update = AggregationUpdate.update()
+                .set(FileItemField.PATH).toValue(fileUtilService.getPathForFileItem(parent.getPath(), parent.getId()));
         if (additionalUpdate != null) // apply additional update first to let the caller work with the original fields
             update = additionalUpdate.apply(update);
 
         update = update
-                .set(FileItemField.PATH).toValue(parent.getPath() + parent.getId() + "/")
                 .set(FileItemField.PARENT_ID).toValue(parent.getId());
         fileRepository.updateMulti(fileItemIds, updateQuery, update);
 
