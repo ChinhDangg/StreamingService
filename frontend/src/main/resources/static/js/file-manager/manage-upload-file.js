@@ -62,7 +62,7 @@ async function handleFileArray(fileArray) {
             file: file.file
         });
     }
-    displayInfoMessage(`Uploading ${fileList.length} files`, false);
+    displayInfoMessage(`Uploading ${fileList.length} files`, 5000);
     sortUploadFileAndDisplayFileName(fileList);
 }
 
@@ -374,7 +374,6 @@ async function manageUploadFile(fileList) {
             }
         }
     } else {
-        displayInfoMessage(`Uploading ${fileList.length} files`);
         for (let i = 0; i < fileList.length; i++) {
             displayInfoMessage(`Uploading ${fileList.length - i} files`);
             const file = fileList[i];
