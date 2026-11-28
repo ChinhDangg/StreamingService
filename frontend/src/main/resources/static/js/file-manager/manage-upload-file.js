@@ -1,5 +1,9 @@
 import {apiRequest, handleResponse} from "/static/js/common.js";
-import {displayInfoMessage, displayErrorMessage} from "/static/js/file-manager/file-notification.js";
+import {
+    displayInfoMessage,
+    displayErrorMessage,
+    displayStatusMessage
+} from "/static/js/file-manager/file-notification.js";
 import {getCurrentPath, getFullCurrentPath} from "/static/js/file-manager/file-manager-page.js";
 import {endFileSession, endVideoUploadSession, uploadFile} from "/static/js/file-manager/upload-file.js";
 
@@ -7,6 +11,8 @@ window.addEventListener('DOMContentLoaded', async function () {
     initializeAddNameEntity();
     initializeEditArea();
 });
+
+const UPLOAD_NOTIF_STATUS_KEY = 'UPLOAD_NOTIF';
 
 const uploadToggleButton = document.getElementById('upload-toggle-btn');
 const uploadContainer = document.getElementById('upload-container');
@@ -334,7 +340,7 @@ async function manageUploadFile(fileList) {
     const endSession = async (fileInfo, filename, isLast = false) => {
         if (allVideo) {
             const mess = await endVideoMediaSession(fileInfo.uploadId, fileInfo.eTags, filename, isLast);
-            if (messs && mess.startsWith('Error:')) {
+            if (mess && mess.startsWith('Error:')) {
                 displayFailTexts([mess]);
                 return null;
             }
@@ -353,7 +359,7 @@ async function manageUploadFile(fileList) {
         const total = uploadingFiles.size;
         for (const f of uploadingFiles.keys()) {
             i++;
-            displayInfoMessage(`Re-uploading ${total - i} files`);
+            displayStatusMessage(UPLOAD_NOTIF_STATUS_KEY, `Re-uploading ${total - i} files`);
             const uploadingFile = uploadingFiles.get(f);
             uploadingFile.chunks.partNumber = uploadingFile.partNumber;
             const passed = await uploadFile(
@@ -375,7 +381,7 @@ async function manageUploadFile(fileList) {
         }
     } else {
         for (let i = 0; i < fileList.length; i++) {
-            displayInfoMessage(`Uploading ${fileList.length - i} files`);
+            displayStatusMessage(UPLOAD_NOTIF_STATUS_KEY, `Uploading ${fileList.length - i} files`);
             const file = fileList[i];
             const fileName = getDirPath(currentFullPath, file.name);
             const passed = await uploadFile(

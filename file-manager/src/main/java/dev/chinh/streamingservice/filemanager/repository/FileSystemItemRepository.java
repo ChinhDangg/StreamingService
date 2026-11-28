@@ -17,4 +17,6 @@ public interface FileSystemItemRepository extends MongoRepository<FileSystemItem
     Window<FileSystemItem> findByUserIdAndPathRegex(Long userId, String pathRegex, Sort sort, Limit limit, ScrollPosition scrollPosition);
 
     Window<FileSystemItem> findByUserIdAndParentId(Long userId, String parentId, Sort sort, Limit limit, ScrollPosition scrollPosition);
+
+    <T> Window<T> findByUserIdAndParentId(Long userId, String parentId, Sort sort, Limit limit, ScrollPosition pos, Class<T> type);
 }

@@ -1,5 +1,5 @@
 import {apiRequest, handleResponse} from "/static/js/common.js";
-import {displayInfoMessage, displayErrorMessage} from "/static/js/file-manager/file-notification.js";
+import {displayErrorMessage, displayInfoMessage} from "/static/js/file-manager/file-notification.js";
 import {FileManager} from "/static/js/file-manager/FileManager.js";
 import {
     clearSearch,
@@ -8,6 +8,7 @@ import {
     setIsInDeepSearch
 } from "/static/js/file-manager/search-file.js";
 import {getNameEntityForMediaUpload} from "/static/js/file-manager/manage-upload-file.js";
+import {downloadFiles} from "/static/js/file-manager/download-handler.js";
 
 const view = document.getElementById("file-view-container");
 const gridBtn = document.getElementById("grid-view-btn");
@@ -358,18 +359,20 @@ export function setObserverToFetchMore() {
 async function fetchMoreFiles(subId, page = null, getParentInfo = false) {
     if (isProcessing) return false;
     isProcessing = true;
-    const params = new URLSearchParams();
-    if (subId) params.append('id', subId);
-    const sortSelectValue = getSortSelectValue();
-    if (page)
-        params.append('p', page.toString());
-    params.append('by', sortSelectValue.by);
-    params.append('order', sortSelectValue.order);
-    if (getParentInfo) params.append('full', 'true');
+    // const params = new URLSearchParams();
+    // if (subId) params.append('id', subId);
+    // const sortSelectValue = getSortSelectValue();
+    // if (page)
+    //     params.append('p', page.toString());
+    // params.append('by', sortSelectValue.by);
+    // params.append('order', sortSelectValue.order);
+    // if (getParentInfo) params.append('full', 'true');
+    //
+    // const url = subId ? '/api/file/dir' : '/api/file/root';
+    // const response = await apiRequest(url + '?' + params.toString());
+    // const { success, data, message } = await handleResponse(response);
 
-    const url = subId ? '/api/file/dir' : '/api/file/root';
-    const response = await apiRequest(url + '?' + params.toString());
-    const { success, data, message } = await handleResponse(response);
+    const { success, data, message } = await fetchFiles(subId, page);
     if (!success) {
         displayErrorMessage(`Failed to fetch more files: ${message}`);
         isProcessing = false;
@@ -384,6 +387,21 @@ async function fetchMoreFiles(subId, page = null, getParentInfo = false) {
     if (getParentInfo)
         return subFiles;
     return subFiles.content;
+}
+
+async function fetchFiles(subId, page = null, getParentInfo = false, getIdOnly = false) {
+    const params = new URLSearchParams();
+    if (subId) params.append('id', subId);
+    const sortSelectValue = getSortSelectValue();
+    if (page) params.append('p', page.toString());
+    params.append('by', sortSelectValue.by);
+    params.append('order', sortSelectValue.order);
+    if (getParentInfo) params.append('full', 'true');
+    if (getIdOnly) params.append('i', 'true');
+
+    const url = subId ? '/api/file/dir' : '/api/file/root';
+    const response = await apiRequest(url + '?' + params.toString());
+    return await handleResponse(response);
 }
 
 function getSortSelectValue() {
@@ -896,7 +914,7 @@ fileDropZone.addEventListener('click', async (event) => {
         return;
     }
 
-    const isDir = fileType === 'DIR' || fileType === 'ALBUM' || fileType === 'GROUPER';
+    const isDir = isDirectory(fileType);
 
     if (getIsInDeepSearch()) {
         clearSearch();
@@ -1293,23 +1311,62 @@ downloadButton.addEventListener('click', async function () {
         console.log('No file selected');
         return;
     }
+    const fileList = []; const dirList = [];
+    for (const [fileId, fileInfo] of selectedFiles.entries()) {
+        (isDirectory(fileInfo.fileType) ? dirList : fileList).push(fileId);
+    }
     const getDownloadInfo = async (fileIds) => {
-        const response = await apiRequest(`/api/file/download`);
+        const response = await apiRequest(`/api/file/download`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                fileIds: fileIds
+            })
+        });
         if (!response) {
+            displayErrorMessage('Session expired');
             throw new Error('Session expired');
         }
         const { success, data, message } = await handleResponse(response);
         if (!success) {
+            displayErrorMessage(`Failed to get download content: ${message}`);
             throw new Error(`Failed to get download content: ${message}`);
         }
-        return {
-            name: data.name || 'download',
-            size: Number(data.size) || 0,
-            url: new URL(data.url, location.href).href,
-        };
+        return data;
     }
 
+    const fastArrayRemoveAt = (arr, index) => {
+        arr[index] = arr[arr.length - 1];
+        arr.pop();
+    }
 
+    if (fileList.length > 0)
+        await downloadFiles((await getDownloadInfo(fileList)), { button: downloadButton });
+
+    while (dirList.length > 0) {
+        const currentDirIndex = dirList.length - 1;
+        const currentDirId = dirList[currentDirIndex]; // traverse last item first to handle inner items push last
+        let hasMore = true;
+        let currentPageCursor = null;
+        while (hasMore) {
+            const { success, data, message } = await fetchFiles(currentDirId, currentPageCursor, false, true);
+            if (!success) {
+                displayErrorMessage(`Failed to fetch files in dir to download: ${message}`);
+                return;
+            }
+            hasMore = data.hasNext;
+            currentPageCursor = data.nextCursor;
+            const innerFileList = [];
+            for (const item of data.content) {
+                (isDirectory(item.fileType) ? dirList : innerFileList).push(item.id);
+            }
+            if (innerFileList.length > 0)
+                await downloadFiles((await getDownloadInfo(innerFileList)), { button: downloadButton });
+        }
+        fastArrayRemoveAt(dirList, currentDirIndex);
+    }
 });
 
 const movingFileBanner = document.getElementById('moving-file-banner');
@@ -1459,13 +1516,21 @@ async function openPreview(type, fileId) {
     videoPreview.pause();
     videoPreview.src = "";
 
-    const srcResponse = await apiRequest(`/api/file/${fileId}/download`);
+    const srcResponse = await apiRequest(`/api/file/download`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            fileIds: [fileId]
+        })
+    });
     const { success, data, message } = await handleResponse(srcResponse);
     if (!success) {
         displayErrorMessage(`Failed to get preview: ${message}`);
         return;
     }
-    const src = data.url;
+    const src = data[0].url;
 
     if (type === 'IMAGE') {
         imgPreview.src = src;
@@ -1502,3 +1567,7 @@ previewOverlay.addEventListener('click', (e) => {
         closePreview();
     }
 });
+
+function isDirectory(fileType) {
+    return fileType === 'DIR' || fileType === 'ALBUM' || fileType === 'GROUPER';
+}

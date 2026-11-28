@@ -1,6 +1,7 @@
 package dev.chinh.streamingservice.filemanager.repository;
 
 import com.mongodb.client.result.UpdateResult;
+import dev.chinh.streamingservice.filemanager.constant.FileType;
 import dev.chinh.streamingservice.filemanager.data.FileItemField;
 import dev.chinh.streamingservice.filemanager.data.FileSystemItem;
 import dev.chinh.streamingservice.filemanager.service.FileCacheService;
@@ -59,6 +60,12 @@ public class FileRepository {
         return fileSystemItemRepository.findByUserIdAndParentId(
                 Long.parseLong(userId), parentId, sort, limit, scrollPosition
         );
+    }
+
+    public record MinimalFileInfo(String id, FileType fileType, String name) {}
+    public Window<MinimalFileInfo> findChildIds(Long userId, String parentId, Sort sort, Limit limit, ScrollPosition pos) {
+        return fileSystemItemRepository
+                .findByUserIdAndParentId(userId, parentId, sort, limit, pos, MinimalFileInfo.class);
     }
 
 

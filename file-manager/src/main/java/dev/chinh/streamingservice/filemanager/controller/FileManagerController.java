@@ -44,10 +44,13 @@ public class FileManagerController {
                                                   @RequestParam(required = false, name = "p") String pageCursor,
                                                   @RequestParam(required = false, name = "by") SortBy sortBy,
                                                   @RequestParam(required = false, name = "order") Sort.Direction sortOrder,
+                                                  @RequestParam(required = false, name = "i") boolean getIdOnly,
                                                   @AuthenticationPrincipal Jwt jwt) {
         if (getParentInfo == null) getParentInfo = false;
         if (sortBy == null) sortBy = SortBy.NAME;
         if (sortOrder == null) sortOrder = Sort.Direction.ASC;
+        if (getIdOnly)
+            return ResponseEntity.ok(FileResponse.ok(fileFindService.findFileIdsInDirectory(jwt.getSubject(), id, pageCursor, sortBy, sortOrder)));
         return ResponseEntity.ok(FileResponse.ok(fileFindService.findFilesInDirectory(jwt.getSubject(), getParentInfo, id, pageCursor, sortBy, sortOrder)));
     }
 

@@ -21,7 +21,9 @@
 //   <label><input type="checkbox" id="askDestination"> Choose download folder</label>
 
 import { apiRequest } from '/static/js/common.js';
-import { displayInfoMessage, displayErrorMessage } from '/static/js/file-manager/file-notification.js';
+import {
+    displayInfoMessage, displayErrorMessage, displayStatusMessage, clearStatusMessage,
+} from '/static/js/file-manager/file-notification.js';
 
 // The scope must sit below the worker script's own directory, otherwise the browser refuses the
 // registration unless the server sends a Service-Worker-Allowed header.
@@ -40,10 +42,11 @@ const START_TIMEOUT_MS = 15_000;      // service worker mode: max wait for the d
 const HEARTBEAT_TIMEOUT_MS = 30_000;  // service worker mode: max silence from the worker
 const KEEP_ALIVE_MS = 10_000;
 const PROGRESS_INTERVAL_MS = 500;
-// Each status update opens a new notification banner, and every new banner starts the close timer
-// of error banners that were meant to stay. So status is shown at most this often, and failures are
-// repeated in one summary at the end of the batch.
-const STATUS_INTERVAL_MS = 3000;
+// The status banner is updated in place, so this only limits how often its text is rewritten.
+// Per-file errors close 30 s after the next notification, so failures are also repeated in one
+// summary at the end of the batch.
+const STATUS_INTERVAL_MS = 500;
+const STATUS_KEY = 'download';
 const SUMMARY_MAX_NAMES = 5;          // failed file names listed in the final summary
 const IFRAME_REMOVE_DELAY_MS = 5000;
 
@@ -352,9 +355,13 @@ async function createUniqueFileHandle(dirHandle, rawName, reserved) {
 async function saveToDirectory(dirHandle, reserved, data, onProgress) {
     const abortController = new AbortController();
     const response = await apiRequest(data.url, { signal: abortController.signal });
-    if (!response) throw new Error('Session expired');
+    if (!response) {
+        displayErrorMessage('Session expired');
+        throw new Error('Session expired');
+    }
     if (!response.ok || !response.body) {
         abortController.abort();
+        displayErrorMessage(`HTTP ${response.status}`);
         throw new Error(`HTTP ${response.status}`);
     }
 
@@ -645,7 +652,7 @@ async function runTracked(items, save) {
         const now = performance.now();
         if (now - lastStatusAt < STATUS_INTERVAL_MS) return;
         lastStatusAt = now;
-        displayInfoMessage(statusText(completed + failed, items.length, [...active.values()], meter.rate));
+        displayStatusMessage(STATUS_KEY, statusText(completed + failed, items.length, [...active.values()], meter.rate));
     };
 
     const worker = async (item, index) => {
@@ -677,7 +684,11 @@ async function runTracked(items, save) {
     };
 
     // `max` runners are enough: the gate never admits more than `max` downloads at once
-    await runWithConcurrency(items, max, worker);
+    try {
+        await runWithConcurrency(items, max, worker);
+    } finally {
+        clearStatusMessage(STATUS_KEY);
+    }
 
     // Save what this batch measured. A batch too short to finish one measuring window leaves the
     // previous measurement as it was.
@@ -696,7 +707,7 @@ async function runTracked(items, save) {
  *   name: saved file name (falls back to the last part of the url)
  *   size: bytes, used for progress and to decide how many run at once (0 or missing = unknown)
  *   url:  download URL, absolute or relative to the page; same-origin, authenticated by cookies
- * @param {{button?: HTMLButtonElement | null}} [options] button to disable while downloading
+ * @param {{button?: HTMLButtonElement | HTMLElement | Element | null}} [options] button to disable while downloading
  */
 export async function downloadFiles(files, { button = null } = {}) {
     if (isDownloading) return;

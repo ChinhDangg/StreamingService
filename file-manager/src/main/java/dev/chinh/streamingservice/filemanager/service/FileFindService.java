@@ -31,6 +31,7 @@ public class FileFindService {
 
     private final Limit searchResultLimit = Limit.of(25);
     public record FileSearchResult(String parentId, String parentName, List<FileSystemItem> content, String nextCursor, boolean hasNext) {}
+    public record FileIdsResult(List<FileRepository.MinimalFileInfo> content, String nextCursor, boolean hasNext) {}
 
     public FileSearchResult findFilesAtRoot(String userId, String cursorStr, SortBy sortBy, Sort.Direction sortOrder) {
         Window<FileSystemItem> window = fileRepository.findByUserIdAndParentId(
@@ -84,7 +85,7 @@ public class FileFindService {
             String pathInId;
             if (itemInDir.isEmpty()) {
                 FileSystemItem parent = fileUtilService.getFileSystemItem(userId, parentId, true);
-                pathInId = parent.getPath() + parent.getId() + "/";
+                pathInId = fileUtilService.getPathForFileItem(parent.getPath(), parent.getId());
                 parentCraft.setName(parent.getName());
             } else {
                 pathInId = itemInDir.getFirst().getPath();
@@ -100,7 +101,7 @@ public class FileFindService {
 
     public FileSearchResult findFilesInDirectory(String userId, String parentId, String cursorStr, SortBy sortBy, Sort.Direction sortOrder) {
         FileSystemItem parent = fileUtilService.getFileSystemItem(userId, parentId, true);
-        String regexPath = "^" + Pattern.quote(parent.getPath() + parent.getId() + "/");
+        String regexPath = "^" + Pattern.quote(fileUtilService.getPathForFileItem(parent.getPath(), parent.getId()));
 
         Window<FileSystemItem> window = fileRepository.findByUserIdAndPathRecursive(
                 userId,
@@ -111,6 +112,17 @@ public class FileFindService {
         );
 
         return new FileSearchResult(null, null, window.getContent(), encodeCursor(getNextCursor(window)), window.hasNext());
+    }
+
+    public FileIdsResult findFileIdsInDirectory(String userId, String parentId, String cursorStr, SortBy sortBy, Sort.Direction sortOrder) {
+        var idResult = fileRepository.findChildIds(
+                Long.parseLong(userId),
+                parentId,
+                getSort(sortBy, sortOrder),
+                searchResultLimit,
+                getFindingCursor(cursorStr)
+        );
+        return new FileIdsResult(idResult.getContent(), encodeCursor(getNextCursor(idResult)), idResult.hasNext());
     }
 
     public FileSearchResult searchFileByName(String userId, String parentId, String fileName, boolean isRecursive, String searchAfterToken) {
@@ -191,7 +203,7 @@ public class FileFindService {
         return (scrollPosition != null) ? scrollPosition : ScrollPosition.keyset();
     }
 
-    private ScrollPosition getNextCursor(Window<FileSystemItem> window) {
+    private ScrollPosition getNextCursor(Window<?> window) {
         return window.hasNext()
                 ? window.positionAt(window.getContent().size() - 1)
                 : null;
@@ -218,7 +230,7 @@ public class FileFindService {
 
 
     // Convert from Frontend String to Spring ScrollPosition
-    public ScrollPosition decodeCursor(String cursor) {
+    private ScrollPosition decodeCursor(String cursor) {
         if (cursor == null || cursor.trim().isEmpty()) {
             return ScrollPosition.keyset(); // Starts at the beginning
         }
@@ -260,7 +272,7 @@ public class FileFindService {
     }
 
     // Convert from Spring ScrollPosition to Frontend String
-    public String encodeCursor(ScrollPosition position) {
+    private String encodeCursor(ScrollPosition position) {
         if (position == null || position.isInitial()) {
             return null;
         }
