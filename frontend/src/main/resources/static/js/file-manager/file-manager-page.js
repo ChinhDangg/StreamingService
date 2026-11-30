@@ -211,7 +211,7 @@ function showSelectedViews(fileNode, item, selectedViews) {
 }
 
 const viewCheckboxes = document.querySelectorAll('#dropdown-menu input[type="checkbox"]');
-const button = document.getElementById('dropdown-button');
+const dropButton = document.getElementById('dropdown-button');
 const menu = document.getElementById('dropdown-menu');
 
 let selectedViewVisible = false;
@@ -224,7 +224,7 @@ function getSelectedViewSnapshot() {
         .join('|');          // inexpensive comparison
 }
 
-button.addEventListener('click', () => {
+dropButton.addEventListener('click', () => {
     selectedViewVisible = !selectedViewVisible;
     if (selectedViewVisible) {
         menu.classList.remove('hidden');
@@ -1313,7 +1313,8 @@ downloadButton.addEventListener('click', async function () {
     }
     const fileList = []; const dirList = [];
     for (const [fileId, fileInfo] of selectedFiles.entries()) {
-        (isDirectory(fileInfo.fileType) ? dirList : fileList).push(fileId);
+        if (isDirectory(fileInfo.fileType)) dirList.push({ fileId: fileId, path: fileInfo.fileName });
+        else fileList.push(fileId);
     }
     const getDownloadInfo = async (fileIds) => {
         const response = await apiRequest(`/api/file/download`, {
@@ -1347,7 +1348,8 @@ downloadButton.addEventListener('click', async function () {
 
     while (dirList.length > 0) {
         const currentDirIndex = dirList.length - 1;
-        const currentDirId = dirList[currentDirIndex]; // traverse last item first to handle inner items push last
+        const currentDirId = dirList[currentDirIndex].fileId; // traverse last item first to handle inner items push last
+        const currentDirPath = [dirList[currentDirIndex].path];
         let hasMore = true;
         let currentPageCursor = null;
         while (hasMore) {
@@ -1360,10 +1362,17 @@ downloadButton.addEventListener('click', async function () {
             currentPageCursor = data.nextCursor;
             const innerFileList = [];
             for (const item of data.content) {
-                (isDirectory(item.fileType) ? dirList : innerFileList).push(item.id);
+                if (isDirectory(item.fileType))
+                    dirList.push( { fileId: item.id, path: currentDirPath.push(item.name) })
+                else innerFileList.push(item.id);
             }
-            if (innerFileList.length > 0)
-                await downloadFiles((await getDownloadInfo(innerFileList)), { button: downloadButton });
+            if (innerFileList.length > 0) {
+                const fileDownloadInfo = await getDownloadInfo(innerFileList);
+                fileDownloadInfo.forEach(info => {
+                    info.path = currentDirPath;
+                });
+                await downloadFiles(fileDownloadInfo, { button: downloadButton });
+            }
         }
         fastArrayRemoveAt(dirList, currentDirIndex);
     }

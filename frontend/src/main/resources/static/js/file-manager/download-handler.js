@@ -3,22 +3,34 @@
 // Usage:
 //   import { downloadFiles } from "/static/js/file-manager/download-handler.js";
 //   downloadFiles(
-//       [{ name: 'movie.mp4', size: 734003200, url: '/stream/object/bucket/path/movie.mp4' }, ...],
+//       [
+//           { name: 'movie.mp4', size: 734003200, url: '/stream/object/bucket/path/movie.mp4' },
+//           { name: 'file1.jpg', size: 52000, url: '/stream/object/...', path: 'dir/dir2/dir3' },
+//       ],
 //       { button: downloadButton }
 //   );
 //
-// The caller decides which files to download and supplies their name, size and url.
+// The caller decides which files to download and supplies their name, size, url and optional
+// path: the folders between the download folder and the file, as 'dir/dir2/dir3' (leading and
+// trailing slashes are ignored) or ['dir', 'dir2', 'dir3']. Missing or empty = top level.
 //
-// Files are saved through the browser's own download manager, so they land in the default
-// Downloads folder, or the browser asks where to save if it is configured to.
+// Where files are saved:
+// - Browsers with the File System Access API (Chromium: Chrome, Edge, Opera, ...): into a download
+//   folder the user picks once. The picker opens at Downloads, the choice is kept in IndexedDB and
+//   reused by later downloads and visits, and folders in `path` are created inside it. No web API
+//   gives a page write access to the default Downloads folder without this one pick. On a later
+//   visit Chrome may ask once to allow editing that folder again (no picker).
+// - Other browsers: through the browser's own download manager (default Downloads folder). It
+//   cannot create folders, so the path is added to the file name: "dir - dir2 - dir3 - file1.jpg".
 //
 // The first batch starts one download at a time. While they run, total transfer speed is measured
 // and one more parallel download is added at a time (up to MAX_CONCURRENCY) for as long as the
 // total speed keeps rising. Later batches start at the last result and re-check it.
 // See "parallelism" below. Set MAX_CONCURRENCY = 1 for strictly one at a time.
 //
-// Optional checkbox to pick one destination folder for the whole batch (Chrome / Edge):
+// Optional checkbox to pick a different download folder on the next download (it is then saved):
 //   <label><input type="checkbox" id="askDestination"> Choose download folder</label>
+// or call chooseDownloadFolder() from a click handler.
 
 import { apiRequest } from '/static/js/common.js';
 import {
@@ -49,6 +61,14 @@ const STATUS_INTERVAL_MS = 500;
 const STATUS_KEY = 'download';
 const SUMMARY_MAX_NAMES = 5;          // failed file names listed in the final summary
 const IFRAME_REMOVE_DELAY_MS = 5000;
+const FLAT_PATH_SEPARATOR = ' - ';    // fallback modes: "dir - dir2 - file1.jpg"
+
+// Saved download folder (File System Access API)
+const FOLDER_DB_NAME = 'file-manager-download';
+const FOLDER_DB_STORE = 'handles';
+const FOLDER_DB_KEY = 'downloadFolder';
+const PICKER_ID = 'file-manager-download'; // the browser remembers the last picked folder per id
+const READ_WRITE = { mode: 'readwrite' };
 
 let isDownloading = false;
 let registrationPromise = null;
@@ -78,10 +98,30 @@ navigator.connection?.addEventListener?.('change', forgetBandwidthProfile);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const supportsDirectoryPicker = () => 'showDirectoryPicker' in window;
+// Chromium browsers can write files and create folders through the File System Access API.
+// Feature detection instead of a user agent check: Brave is Chromium but turns this API off, and
+// other browsers may add it later.
+const canWriteFolders = () => 'showDirectoryPicker' in window;
 
-const wantsToChooseDestination = () =>
-    document.getElementById('askDestination')?.checked ?? false;
+const destinationCheckbox = () => document.getElementById('askDestination');
+const wantsToChooseDestination = () => destinationCheckbox()?.checked ?? false;
+
+const INVALID_FILE_NAME_CHARS = /[\\/:*?"<>|\u0000-\u001F]/g;
+
+// One file or folder name that is valid on Windows, macOS and Linux. Trailing dots and spaces
+// are removed (Windows drops them), which also turns '.' and '..' into '' so a path can never
+// leave the download folder. Returns '' if nothing usable is left.
+function sanitizeName(raw) {
+    return String(raw).replace(INVALID_FILE_NAME_CHARS, '_').trim().replace(/[. ]+$/, '');
+}
+
+// 'dir/dir2/dir3', '/dir/dir2/dir3/' or ['dir', 'dir2', 'dir3'] -> ['dir', 'dir2', 'dir3']
+function toPathSegments(path) {
+    let parts = [];
+    if (Array.isArray(path)) parts = path;
+    else if (typeof path === 'string') parts = path.split(/[\\/]/);
+    return parts.map(sanitizeName).filter(Boolean);
+}
 
 function formatBytes(bytes) {
     if (!bytes || bytes < 1) return '0 B'; // below 1 the unit index would go negative
@@ -147,7 +187,8 @@ function createSpeedMeter(windowMs = 3000) {
     };
 }
 
-// Validates one caller-supplied entry. Returns { name, size, url } with an absolute url, or null.
+// Validates one caller-supplied entry. Returns { name, size, url, path, label } with an absolute
+// url, or null. label ('dir/dir2/file1.jpg') is used in messages.
 // Only same-origin URLs are accepted: downloads rely on the page's cookies, and this also rejects
 // javascript:, data: and blob: URLs (their origin is never the page's origin).
 function toDownloadItem(file) {
@@ -171,10 +212,14 @@ function toDownloadItem(file) {
     }
 
     const size = Number(file.size);
+    const path = toPathSegments(file.path);
+    name = name || 'download';
     return {
-        name: name || 'download',
+        name,
         size: Number.isFinite(size) && size > 0 ? size : 0, // 0 = unknown
         url: url.href,
+        path,
+        label: [...path, name].join('/'),
     };
 }
 
@@ -320,22 +365,189 @@ function createGate(controller, max) {
     };
 }
 
-// ---------- Mode 1: user-chosen folder (Chrome / Edge) ----------
+// ---------- saved download folder (File System Access API) ----------
+//
+// The picked folder handle is stored in IndexedDB (handles can be stored there, not in
+// localStorage). On a later visit the handle is still valid but write permission is usually back
+// to 'prompt': requestPermission() then shows a small "allow editing" prompt, not the picker.
+// Both the prompt and the picker need the click's user activation, so getDownloadFolder() runs
+// before anything slow in downloadFiles().
 
-const INVALID_FILE_NAME_CHARS = /[\\/:*?"<>|\u0000-\u001F]/g;
+let savedFolder;        // undefined = not loaded yet, null = none saved
+let savedFolderLoading = null;
+
+function openFolderDb() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open(FOLDER_DB_NAME, 1);
+        request.onupgradeneeded = () => request.result.createObjectStore(FOLDER_DB_STORE);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+}
+
+// run(store) returns an IDBRequest; resolves with its result once the transaction is committed
+async function folderDb(mode, run) {
+    const db = await openFolderDb();
+    try {
+        return await new Promise((resolve, reject) => {
+            const tx = db.transaction(FOLDER_DB_STORE, mode);
+            const request = run(tx.objectStore(FOLDER_DB_STORE));
+            tx.oncomplete = () => resolve(request.result);
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
+        });
+    } finally {
+        db.close();
+    }
+}
+
+// IndexedDB can be unavailable (private windows, blocked storage). The folder then simply is not
+// remembered and the picker opens on every new page load.
+async function loadSavedFolder() {
+    if (savedFolder !== undefined) return savedFolder;
+    savedFolderLoading ??= folderDb('readonly', (store) => store.get(FOLDER_DB_KEY))
+        .then((handle) => handle ?? null)
+        .catch((err) => {
+            console.warn('Could not read the saved download folder:', err);
+            return null;
+        })
+        .then((handle) => {
+            savedFolder = handle;
+            savedFolderLoading = null;
+            return handle;
+        });
+    return savedFolderLoading;
+}
+
+async function storeSavedFolder(handle) {
+    savedFolder = handle;
+    try {
+        await folderDb('readwrite', (store) =>
+            handle ? store.put(handle, FOLDER_DB_KEY) : store.delete(FOLDER_DB_KEY));
+    } catch (err) {
+        console.warn('Could not save the download folder:', err);
+    }
+}
+
+// The user may have deleted, moved or renamed the folder since it was picked
+async function folderExists(handle) {
+    try {
+        // eslint-disable-next-line no-unused-vars
+        for await (const _ of handle.keys()) break;
+        return true;
+    } catch (err) {
+        if (err.name === 'NotFoundError') return false;
+        throw err;
+    }
+}
+
+async function hasWritePermission(handle) {
+    if ((await handle.queryPermission(READ_WRITE)) === 'granted') return true;
+    try {
+        return (await handle.requestPermission(READ_WRITE)) === 'granted';
+    } catch (err) {
+        // No user activation left (e.g. called after a long await): treat as not granted
+        console.warn('Could not ask for download folder permission:', err);
+        return false;
+    }
+}
+
+// Returns the picked folder, or null if the user cancelled. Needs the click's user activation.
+async function pickDownloadFolder() {
+    let handle;
+    try {
+        handle = await window.showDirectoryPicker({ id: PICKER_ID, mode: 'readwrite', startIn: 'downloads' });
+    } catch (err) {
+        if (err.name === 'AbortError') {
+            displayInfoMessage('Download cancelled', true, 3000);
+            return null;
+        }
+        if (err.name === 'SecurityError' || err.name === 'NotAllowedError') {
+            throw new Error('The browser needs a fresh click to choose the download folder. Click Download again.');
+        }
+        throw err;
+    }
+    await storeSavedFolder(handle);
+    const checkbox = destinationCheckbox();
+    if (checkbox) checkbox.checked = false; // asked once; later downloads reuse the saved folder
+    displayInfoMessage(`Downloads will be saved to the folder "${handle.name}"`, true, 5000);
+    return handle;
+}
+
+// Saved folder if it still exists and may be written, otherwise asks the user to pick one.
+// Returns null if the user cancelled.
+async function getDownloadFolder(forcePick) {
+    if (!forcePick) {
+        const saved = await loadSavedFolder();
+        if (saved) {
+            if (await hasWritePermission(saved)) {
+                if (await folderExists(saved)) return saved;
+                displayInfoMessage(`The download folder "${saved.name}" no longer exists. Choose another one.`, true, 5000);
+            } else {
+                displayInfoMessage(`No permission to save into "${saved.name}". Choose a download folder.`, true, 5000);
+            }
+            await storeSavedFolder(null);
+        }
+    }
+    return pickDownloadFolder();
+}
+
+/**
+ * Lets the user pick a new download folder and saves it. Call it from a click handler.
+ * @returns {Promise<FileSystemDirectoryHandle | null>} null if cancelled or not supported
+ */
+export async function chooseDownloadFolder() {
+    if (!canWriteFolders()) {
+        displayInfoMessage('This browser always saves to its default Downloads folder', true, 5000);
+        return null;
+    }
+    try {
+        return await pickDownloadFolder();
+    } catch (err) {
+        displayErrorMessage(err.message ?? String(err));
+        return null;
+    }
+}
+
+// ---------- Mode 1: download folder with sub-folders (File System Access API) ----------
+
+// Returns root/seg1/seg2/..., creating folders as needed. The promises are cached per batch, so
+// parallel downloads into the same folder share one getDirectoryHandle() call.
+// cache: Map<lower-case path, Promise<FileSystemDirectoryHandle>>
+function getSubdirectory(root, segments, cache) {
+    let key = '';
+    let current = Promise.resolve(root);
+    for (const segment of segments) {
+        key += `/${segment.toLowerCase()}`; // macOS and Windows names ignore case
+        let next = cache.get(key);
+        if (!next) {
+            next = current.then((parent) =>
+                parent.getDirectoryHandle(segment, { create: true }).catch((err) => {
+                    if (err.name === 'TypeMismatchError') {
+                        throw new Error(`"${segment}" already exists as a file, not a folder`);
+                    }
+                    throw err;
+                }));
+            cache.set(key, next);
+        }
+        current = next;
+    }
+    return current;
+}
 
 // Like a browser download: never overwrite, use "name (1).ext", "name (2).ext", ...
-// reserved: names already claimed in this batch (lower case). A name is claimed before any await,
-// so two parallel downloads with the same name can never pick the same file.
-async function createUniqueFileHandle(dirHandle, rawName, reserved) {
-    const safeName = rawName.replace(INVALID_FILE_NAME_CHARS, '_').trim() || 'download';
+// reserved: "<folder>/<name>" already claimed in this batch (lower case). A name is claimed before
+// any await, so two parallel downloads with the same name can never pick the same file.
+// scope: the folder's path in lower case, so the same name can be used in different folders.
+async function createUniqueFileHandle(dirHandle, rawName, reserved, scope = '') {
+    const safeName = sanitizeName(rawName) || 'download';
     const dot = safeName.lastIndexOf('.');
     const base = dot > 0 ? safeName.slice(0, dot) : safeName;
     const ext = dot > 0 ? safeName.slice(dot) : '';
 
     for (let n = 0; n < 1000; n++) {
         const candidate = n === 0 ? safeName : `${base} (${n})${ext}`;
-        const key = candidate.toLowerCase(); // macOS and Windows file names ignore case
+        const key = `${scope}/${candidate.toLowerCase()}`; // macOS and Windows file names ignore case
         if (reserved.has(key)) continue;
         reserved.add(key);
         try {
@@ -352,7 +564,8 @@ async function createUniqueFileHandle(dirHandle, rawName, reserved) {
     throw new Error(`Too many files named ${safeName}`);
 }
 
-async function saveToDirectory(dirHandle, reserved, data, onProgress) {
+// rootHandle: the download folder; data.path folders are created inside it
+async function saveToDirectory(rootHandle, dirCache, reserved, data, onProgress) {
     const abortController = new AbortController();
     const response = await apiRequest(data.url, { signal: abortController.signal });
     if (!response) {
@@ -370,13 +583,16 @@ async function saveToDirectory(dirHandle, reserved, data, onProgress) {
     const isEncoded = Boolean(response.headers.get('Content-Encoding'));
     const total = (isEncoded ? 0 : contentLength) || data.size;
 
+    let dirHandle = null;
     let fileHandle = null;
     let writable = null;
     let loaded = 0;
     let lastReport = 0;
 
     try {
-        fileHandle = await createUniqueFileHandle(dirHandle, data.name, reserved);
+        dirHandle = await getSubdirectory(rootHandle, data.path, dirCache);
+        fileHandle = await createUniqueFileHandle(
+            dirHandle, data.name, reserved, data.path.join('/').toLowerCase());
         writable = await fileHandle.createWritable();
         const reader = response.body.getReader();
 
@@ -398,7 +614,7 @@ async function saveToDirectory(dirHandle, reserved, data, onProgress) {
         abortController.abort();
         if (writable) await writable.abort().catch(() => {});
         // getFileHandle({ create: true }) already made an empty file; do not leave it behind
-        if (fileHandle) await dirHandle.removeEntry(fileHandle.name).catch(() => {});
+        if (fileHandle && dirHandle) await dirHandle.removeEntry(fileHandle.name).catch(() => {});
         throw err;
     }
 }
@@ -568,22 +784,11 @@ function saveViaDirectLink(data) {
 // ---------- strategy ----------
 
 // Returns { mode, ... } or null if the user cancelled. Must be called before any other await in
-// the click handler: showDirectoryPicker() needs the click's user activation.
+// the click handler: the folder picker and the permission prompt need the click's user activation.
 async function resolveStrategy(fileCount) {
-    if (wantsToChooseDestination()) {
-        if (supportsDirectoryPicker()) {
-            try {
-                const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-                return { mode: 'folder', dirHandle };
-            } catch (err) {
-                if (err.name === 'AbortError') {
-                    displayInfoMessage('Download cancelled', true, 3000);
-                    return null;
-                }
-                throw err;
-            }
-        }
-        displayInfoMessage('Folder picker not supported in this browser. Using default Downloads folder.', true, 3000);
+    if (canWriteFolders()) {
+        const dirHandle = await getDownloadFolder(wantsToChooseDestination());
+        return dirHandle ? { mode: 'folder', dirHandle } : null;
     }
 
     if (await getDownloadServiceWorker()) return { mode: 'sw' };
@@ -609,11 +814,11 @@ async function runDirect(items) {
         try {
             saveViaDirectLink(item);
             completed++;
-            displayInfoMessage(`${prefix} Download started: ${item.name}`);
+            displayInfoMessage(`${prefix} Download started: ${item.label}`);
             await sleep(DIRECT_LINK_DELAY_MS);
         } catch (err) {
-            failedNames.push(item.name);
-            displayErrorMessage(`${prefix} Error downloading ${item.name}: ${err.message ?? err}`);
+            failedNames.push(item.label);
+            displayErrorMessage(`${prefix} Error downloading ${item.label}: ${err.message ?? err}`);
         }
     }
     return { completed, failedNames };
@@ -675,8 +880,8 @@ async function runTracked(items, save) {
             completed++;
         } catch (err) {
             failed++;
-            failedNames.push(item.name);
-            displayErrorMessage(`(${index + 1}/${items.length}) Error downloading ${item.name}: ${err.message ?? err}`);
+            failedNames.push(item.label);
+            displayErrorMessage(`(${index + 1}/${items.length}) Error downloading ${item.label}: ${err.message ?? err}`);
         } finally {
             active.delete(index);
             release();
@@ -703,10 +908,12 @@ async function runTracked(items, save) {
 /**
  * Downloads the given files, one at a time at first and then as many in parallel as the
  * measured bandwidth can use (at most MAX_CONCURRENCY).
- * @param {Iterable<{name: string, size: number, url: string}>} files
+ * @param {Iterable<{name: string, size: number, url: string, path?: string | string[]}>} files
  *   name: saved file name (falls back to the last part of the url)
  *   size: bytes, used for progress and to decide how many run at once (0 or missing = unknown)
  *   url:  download URL, absolute or relative to the page; same-origin, authenticated by cookies
+ *   path: folders between the download folder and the file: 'dir/dir2' or ['dir', 'dir2']
+ *         (missing = top level). Created as real folders where the browser allows it.
  * @param {{button?: HTMLButtonElement | HTMLElement | Element | null}} [options] button to disable while downloading
  */
 export async function downloadFiles(files, { button = null } = {}) {
@@ -732,6 +939,19 @@ export async function downloadFiles(files, { button = null } = {}) {
         const strategy = await resolveStrategy(items.length);
         if (!strategy) return;
 
+        if (strategy.mode !== 'folder' && items.some((item) => item.path.length)) {
+            // The browser's download manager takes one file name and cannot create folders
+            for (const item of items) {
+                item.name = [...item.path, item.name].join(FLAT_PATH_SEPARATOR);
+                item.path = [];
+            }
+            displayInfoMessage(
+                'This browser cannot create folders, so the folder names are added to each file name.',
+                true,
+                5000
+            );
+        }
+
         // In direct mode the browser owns the downloads, so leaving the page is harmless
         if (strategy.mode !== 'direct') {
             window.addEventListener('beforeunload', warnBeforeUnload);
@@ -740,9 +960,10 @@ export async function downloadFiles(files, { button = null } = {}) {
 
         let result;
         if (strategy.mode === 'folder') {
-            const reserved = new Set(); // file names claimed in this batch
+            const reserved = new Set(); // "<folder>/<name>" claimed in this batch
+            const dirCache = new Map(); // "<folder>" -> Promise<FileSystemDirectoryHandle>
             result = await runTracked(items, (data, onProgress) =>
-                saveToDirectory(strategy.dirHandle, reserved, data, onProgress));
+                saveToDirectory(strategy.dirHandle, dirCache, reserved, data, onProgress));
         } else if (strategy.mode === 'sw') {
             result = await runTracked(items, saveViaServiceWorkerWithRefresh);
         } else {
@@ -751,7 +972,8 @@ export async function downloadFiles(files, { button = null } = {}) {
         const { completed, failedNames } = result;
 
         if (failedNames.length === 0) {
-            displayInfoMessage(`All downloads ${strategy.mode === 'direct' ? 'started' : 'completed'} (${completed})`);
+            const where = strategy.mode === 'folder' ? ` in "${strategy.dirHandle.name}"` : '';
+            displayInfoMessage(`All downloads ${strategy.mode === 'direct' ? 'started' : 'completed'} (${completed})${where}`);
         } else {
             // Shown last and without a timeout, so it stays even if the per-file errors were closed
             displayErrorMessage(
