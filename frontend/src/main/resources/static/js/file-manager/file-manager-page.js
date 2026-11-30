@@ -232,11 +232,9 @@ dropButton.addEventListener('click', () => {
         const newSnapshot = getSelectedViewSnapshot();
         menu.classList.add('hidden');
         if (previousSelectedViewSnapshot === newSnapshot) {
-            console.log('No change');
             return;
         }
         previousSelectedViewSnapshot = newSnapshot;
-        console.log('re-displaying');
         displayFileItem([], currentMainFileItems, true, false, false, true);
     }
 });
@@ -253,7 +251,7 @@ export function setCurrentViewState(ViewState) {
     previousViewState = currentViewState;
     currentViewState = ViewState;
 }
-function getCurrentViewState() {
+export function getCurrentViewState() {
     return currentViewState;
 }
 export function getPreviousViewState() {
@@ -633,6 +631,10 @@ function getFullCurrentPathInIds() {
     return fullPath;
 }
 
+function getFullCurrentPathLength() {
+    return currentPathStack.length;
+}
+
 function helperCloneAndUnHideNode(node) {
     const clone = node.cloneNode(true);
     clone.classList.remove('!hidden', 'hidden');
@@ -967,16 +969,20 @@ function showCustomRightMenu(posX, posY) {
 
 addAsVideoButton.addEventListener('click', async function () {
     if (currentTargetNode.id === null) {
-        console.log('No target selected');
+        displayErrorMessage('No target selected');
         return;
     }
     if (selectedFiles.size === 0) {
-        console.log('No file selected');
+        displayErrorMessage('No file selected');
+        return;
+    }
+    if (getCurrentViewState() === ViewState.TRASH) {
+        displayErrorMessage('Cannot modify in trash');
         return;
     }
     for (const [fileId, fileInfo] of selectedFiles.entries()) {
         if (fileInfo.fileType !== 'VIDEO') {
-            console.log('File is not a video: ' + fileId);
+            displayErrorMessage('File is not a video: ' + fileId);
             continue;
         }
         const response = await apiRequest(`/api/file/vid/${fileId}`, {
@@ -994,16 +1000,20 @@ addAsVideoButton.addEventListener('click', async function () {
 
 addAsAlbumButton.addEventListener('click', async function () {
     if (currentTargetNode.id === null) {
-        console.log('No target selected');
+        displayErrorMessage('No target selected');
         return;
     }
     if (selectedFiles.size === 0) {
-        console.log('No file selected');
+        displayErrorMessage('No file selected');
+        return;
+    }
+    if (getCurrentViewState() === ViewState.TRASH) {
+        displayErrorMessage('Cannot modify in trash');
         return;
     }
     for (const [fileId, fileInfo] of selectedFiles.entries()) {
         if (fileInfo.fileType !== 'DIR') {
-            console.log('File is not a directory: ' + fileId);
+            displayErrorMessage('File is not a directory: ' + fileId);
             continue;
         }
         const response = await apiRequest(`/api/file/album/${fileId}`, {
@@ -1021,16 +1031,20 @@ addAsAlbumButton.addEventListener('click', async function () {
 
 addAsGrouperButton.addEventListener('click', async function () {
     if (currentTargetNode.id === null) {
-        console.log('No target selected');
+        displayErrorMessage('No target selected');
         return;
     }
     if (selectedFiles.size === 0) {
-        console.log('No file selected');
+        displayErrorMessage('No file selected');
+        return;
+    }
+    if (getCurrentViewState() === ViewState.TRASH) {
+        displayErrorMessage('Cannot modify in trash');
         return;
     }
     for (const [fileId, fileInfo] of selectedFiles.entries()) {
         if (fileInfo.fileType !== 'DIR') {
-            console.log('File is not a directory: ' + fileId);
+            displayErrorMessage('File is not a directory: ' + fileId);
             continue;
         }
         const response = await apiRequest(`/api/file/grouper/${fileId}`, {
@@ -1047,6 +1061,10 @@ addAsGrouperButton.addEventListener('click', async function () {
 });
 
 addNameEntityButton.addEventListener('click', async function () {
+    if (selectedFiles.size === 0) {
+        displayErrorMessage('No file selected');
+        return;
+    }
     const body = getNameEntityForMediaUpload();
     if (body === null) {
         displayErrorMessage('Failed to get any name entity for media upload.');
@@ -1080,7 +1098,7 @@ addNameEntityButton.addEventListener('click', async function () {
 
 openMediaButton.addEventListener('click', async function () {
     if (currentTargetNode.mId === null) {
-        console.log('No target selected');
+        displayErrorMessage('No target selected');
         return;
     }
     let url;
@@ -1096,11 +1114,15 @@ openMediaButton.addEventListener('click', async function () {
 
 deleteFileButton.addEventListener('click', async function () {
     if (currentTargetNode.id === null && currentTargetNode.mId === null) {
-        console.log('No target selected');
+        displayErrorMessage('No target selected');
         return;
     }
     if (selectedFiles.size === 0) {
-        console.log('No file selected');
+        displayErrorMessage('No file selected');
+        return;
+    }
+    if (getCurrentViewState() !== ViewState.TRASH) {
+        displayErrorMessage('Not currently in trash');
         return;
     }
     const deleteText = selectedFiles.size === 1 ? `file ${currentTargetNode.name}` : `${selectedFiles.size} files`;
@@ -1146,7 +1168,7 @@ deleteFileButton.addEventListener('click', async function () {
 
 moveToTrashButton.addEventListener('click', async function () {
     if (selectedFiles.size === 0) {
-        console.log('No file selected');
+        displayErrorMessage('No file selected');
         return;
     }
     const trashText = selectedFiles.size === 1 ? `file ${currentTargetNode.name}` : `${selectedFiles.size} files`;
@@ -1177,7 +1199,7 @@ moveToTrashButton.addEventListener('click', async function () {
 
 restoreFileButton.addEventListener('click', async function () {
     if (selectedFiles.size === 0) {
-        console.log('No file selected');
+        displayErrorMessage('No file selected');
         return;
     }
     const idsToRestore = Array.from(selectedFiles.keys());
@@ -1210,6 +1232,10 @@ function hasSameNameItem(name) {
 
 newFolderButton.addEventListener('click', async function () {
     const sendCreateNewFolderRequest = async (name) => {
+        if (getCurrentViewState() === ViewState.TRASH) {
+            displayErrorMessage('Cannot create new folder in trash');
+            return;
+        }
         const currentPath = getCurrentPath();
         if (!currentPath) {
             displayErrorMessage('Failed to get current path');
@@ -1262,6 +1288,10 @@ function getCurrentFileItemById(id) {
 }
 
 renameButton.addEventListener('click', async function () {
+    if (getCurrentViewState() === ViewState.TRASH) {
+        displayErrorMessage('Cannot modify in trash');
+        return;
+    }
     const currentFileItem = getCurrentFileItemById(currentTargetNode.id);
     if (!currentFileItem) {
         displayErrorMessage('No current file item');
@@ -1308,7 +1338,7 @@ renameButton.addEventListener('click', async function () {
 
 downloadButton.addEventListener('click', async function () {
     if (selectedFiles.size === 0) {
-        console.log('No file selected');
+        displayErrorMessage('No file selected');
         return;
     }
     const fileList = []; const dirList = [];
@@ -1389,13 +1419,19 @@ moveButton.addEventListener('click', async function () {
         displayErrorMessage('No file selected');
         return;
     }
+    const currentPath = getCurrentPath();
+    if (currentPath == null) {
+        displayErrorMessage('Failed to get current path');
+        return;
+    }
+    if (getCurrentViewState() === ViewState.TRASH && getFullCurrentPathLength() > 1) {
+        displayErrorMessage('Cannot move to a directory in trash');
+        return;
+    }
+
     const moveFile = async (movingFileId, currentParentId, currentFileName) => {
         if (!movingFileId) {
             return 'Failed to get current file item: ' + movingFileId;
-        }
-        const currentPath = getCurrentPath();
-        if (currentPath == null) {
-            return 'Failed to get current path';
         }
         const currentFolderId = currentPath.id;
         if (currentFolderId === null) {
@@ -1429,7 +1465,7 @@ moveButton.addEventListener('click', async function () {
         if (!success) {
             return `Failed to move file: ${message}`;
         }
-        if (!data) { // move event could be move to trash event and does not have fileInfo returned, only message
+        if (!data) { // move event could be a move to trash event and does not have fileInfo returned, only message
             displayInfoMessage(message, false);
             return;
         }

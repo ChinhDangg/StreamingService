@@ -4,7 +4,12 @@ import {
     displayErrorMessage,
     displayStatusMessage
 } from "/static/js/file-manager/file-notification.js";
-import {getCurrentPath, getFullCurrentPath} from "/static/js/file-manager/file-manager-page.js";
+import {
+    getCurrentPath,
+    getCurrentViewState,
+    getFullCurrentPath,
+    ViewState
+} from "/static/js/file-manager/file-manager-page.js";
 import {endFileSession, endVideoUploadSession, uploadFile} from "/static/js/file-manager/upload-file.js";
 
 window.addEventListener('DOMContentLoaded', async function () {
@@ -274,6 +279,10 @@ function addUploadingFileText(name) {
 function validateAllowUpload(fileList) {
     if (fileList.length === 0) {
         displayErrorMessage('No file is selected');
+        return false;
+    }
+    if (getCurrentViewState() === ViewState.TRASH) {
+        displayErrorMessage('Cannot upload to trash');
         return false;
     }
     if (!getCurrentPath()) {
