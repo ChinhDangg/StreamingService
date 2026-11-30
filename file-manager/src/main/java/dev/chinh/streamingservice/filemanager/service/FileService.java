@@ -322,6 +322,9 @@ public class FileService {
         if (newParent == null) {
             throw new IllegalArgumentException("Parent folder not found: " + newParentId);
         }
+        if (FileUtilService.containsInPath(newParent.getPath(), fileTrashService.getTrashDirId())) {
+            throw new IllegalArgumentException("Cannot move to a directory in trash: " + newParentId);
+        }
         if (FileType.isNotDir(newParent.getFileType())) {
             throw new IllegalArgumentException("Parent is not a directory: " + newParentId);
         }

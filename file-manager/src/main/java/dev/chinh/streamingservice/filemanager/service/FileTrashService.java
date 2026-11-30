@@ -245,7 +245,7 @@ public class FileTrashService {
     public void initiateDeleteFile(String userId, String fileId) {
         FileSystemItem item = fileUtilService.getFileSystemItem(userId, fileId, false);
 
-        if (!item.getParentId().equals(getTrashDirId())) {
+        if (!FileUtilService.containsInPath(item.getPath(), getTrashDirId())) {
             throw new IllegalArgumentException("File is not in trash");
         }
 
@@ -288,7 +288,7 @@ public class FileTrashService {
         if (item == null) {
             throw new IllegalArgumentException("Media file not found: " + mediaId);
         }
-        if (!item.getParentId().equals(getTrashDirId())) {
+        if (!FileUtilService.containsInPath(item.getPath(), getTrashDirId())) {
             throw new IllegalArgumentException("Media File is not in trash");
         }
 
