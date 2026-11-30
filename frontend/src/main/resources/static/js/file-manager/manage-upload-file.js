@@ -195,24 +195,6 @@ function sortUploadFileAndDisplayFileName(fileList) {
 
 
 const currentFailTexts = [];
-const errorMessageContainer = document.getElementById('error-message-container');
-function displayFailTexts(failTexts) {
-    failTexts.forEach(t => {
-        const span = document.createElement('span');
-        span.textContent = t;
-        errorMessageContainer.appendChild(span);
-    });
-    failTexts.length = 0;
-    errorMessageContainer.classList.remove('hidden');
-    uploadContainer.classList.remove('hidden');
-}
-
-function clearFailTexts() {
-    errorMessageContainer.innerHTML = '';
-    errorMessageContainer.classList.add('hidden');
-}
-
-
 const progressContainer = document.getElementById("upload-progress");
 const progressFill = document.getElementById("progress-bar-fill");
 const progressPercent = document.getElementById("progress-percent");
@@ -317,7 +299,6 @@ submitBtn.addEventListener('click', async function () {
             totalProgress += file.file.size;
         }
     }
-    clearFailTexts();
     await manageUploadFile(fileList);
     isSubmitting = false;
 });
@@ -341,13 +322,13 @@ async function manageUploadFile(fileList) {
         if (allVideo) {
             const mess = await endVideoMediaSession(fileInfo.uploadId, fileInfo.eTags, filename, isLast);
             if (mess && mess.startsWith('Error:')) {
-                displayFailTexts([mess]);
+                displayErrorMessage(mess);
                 return null;
             }
         } else {
             const mess = await endFileSession(fileInfo.uploadId, fileInfo.eTags, isLast);
             if (mess && mess.startsWith('Error:')) {
-                displayFailTexts([mess]);
+                displayErrorMessage(mess);
                 return null;
             }
         }
@@ -368,7 +349,7 @@ async function manageUploadFile(fileList) {
                 showProgress
             );
             if (!passed) {
-                displayFailTexts(currentFailTexts);
+                displayErrorMessage(currentFailTexts);
             } else {
                 const noError = await endSession(uploadingFiles.get(f), uploadingFiles.get(f).fileName, i >= total);
                 if (!noError) {
@@ -390,7 +371,7 @@ async function manageUploadFile(fileList) {
                 showProgress
             );
             if (!passed) {
-                displayFailTexts(currentFailTexts);
+                displayErrorMessage(currentFailTexts);
             } else {
                 const fileInfo = uploadingFiles.get(fileName);
                 const noError = await endSession(fileInfo, fileName, i >= fileList.length - 1);
@@ -440,7 +421,6 @@ function clearUploadingList() {
     clearProgress();
     totalProgress = 0;
     currentFailTexts.length = 0;
-    clearFailTexts();
     clearNameEntityMap();
     submitBtn.textContent = 'Submit';
 }
