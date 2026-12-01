@@ -17,10 +17,6 @@ public class TaskVideoController {
 
     @GetMapping("/original/{id}")
     public ResponseEntity<?> getVideoUrl(@PathVariable Long id, @AuthenticationPrincipal Jwt jwt) {
-//        return ResponseEntity.ok()
-//                .header("X-Accel-Redirect", videoService.getOriginalVideoUrl(jwt.getSubject(), id))
-//                .header("Content-Type", "video/mp4")
-//                .build();
         return ResponseEntity.ok().body(taskVideoService.getOriginalVideoUrl(jwt.getSubject(), id));
     }
 
