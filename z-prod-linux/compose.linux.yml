@@ -311,6 +311,7 @@ services:
       - ../.docker/nginx/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
       - ../.docker/nginx/proxy.conf:/usr/local/openresty/nginx/conf/proxy.conf:ro
       - ../.docker/nginx/streamingservice.conf:/usr/local/openresty/nginx/conf/conf.d/streamingservice.conf:ro
+      - ../.docker/nginx/lua:/usr/local/openresty/nginx/lua:ro   # edit + `openresty -s reload`, no rebuild
       - ../.docker/nginx/certs:/etc/nginx/certs:ro
       - ${RAM_VOLUME}:/chunks
     extra_hosts:

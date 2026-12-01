@@ -39,6 +39,7 @@ services: # docker compose -f compose.mac.dev.yml --env-file .env.dev -p ss-dev 
       - ../.docker/nginx/nginx.dev.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
       - ../.docker/nginx/proxy.conf:/usr/local/openresty/nginx/conf/proxy.conf:ro
       - ../.docker/nginx/streamingservice.dev.conf:/usr/local/openresty/nginx/conf/conf.d/streamingservice.dev.conf:ro
+      - ../.docker/nginx/lua:/usr/local/openresty/nginx/lua:ro   # edit + `openresty -s reload`, no rebuild
       - ${RAM_VOLUME}:/chunks
     extra_hosts:
       - "host.docker.internal:host-gateway"

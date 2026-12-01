@@ -4,7 +4,11 @@ local cjson  = require "cjson.safe"
 local http   = require "resty.http"
 
 local CACHE_DICT_NAME = "jwks_cache"
-local CACHE_TTL       = 86400 -- 24 hours
+local CACHE_TTL       = 3600  -- 1 hour: a key dropped from JWKS stops being accepted within this
+local REFETCH_GAP     = 30    -- min seconds between JWKS fetches (unknown kid can't flood auth-service)
+local EXPECTED_ISS    = "ss-media-auth" -- auth-service TokenService .issuer(...)
+-- Set per environment in streamingservice(.dev).conf: `set $jwks_url ...;`
+local DEFAULT_JWKS_URL = "http://auth-service:8084/.well-known/jwks.json"
 
 -----------------------------------------------------
 -- Base64URL decoder
@@ -23,23 +27,25 @@ end
 -- Fetch and Cache JWKS Keys by `kid`
 -----------------------------------------------------
 local function fetch_and_cache_jwks(dict)
+    local url = ngx.var.jwks_url
+    if not url or url == "" then url = DEFAULT_JWKS_URL end
+
     local httpc = http.new()
     httpc:set_timeout(3000)
 
-    local res, err = httpc:request_uri("http://host.docker.internal:8084/.well-known/jwks.json", {
+    local res, err = httpc:request_uri(url, {
         method = "GET",
-        ssl_verify = false,
         headers = { ["Accept"] = "application/json" }
     })
 
     if not res or res.status ~= 200 then
-        ngx.log(ngx.ERR, "Failed to fetch JWKS: ", err or ("HTTP " .. (res and res.status or "nil")))
+        ngx.log(ngx.ERR, "Failed to fetch JWKS from ", url, ": ", err or ("HTTP " .. (res and res.status or "nil")))
         return nil
     end
 
     local data = cjson.decode(res.body)
     if not data or not data.keys then
-        ngx.log(ngx.ERR, "Invalid JWKS format")
+        ngx.log(ngx.ERR, "Invalid JWKS format from ", url)
         return nil
     end
 
@@ -66,7 +72,13 @@ local function get_jwk_by_kid(kid)
         return cjson.decode(cached_json)
     end
 
-    -- 2. Cache miss / Key rotation: fetch latest JWKS
+    -- 2. Cache miss / key rotation: refetch, but at most once per REFETCH_GAP across all workers.
+    --    add() fails if the key already exists, so random kids can't trigger a fetch per request.
+    local ok = dict:add("jwks_refetch_lock", true, REFETCH_GAP)
+    if not ok then
+        return nil
+    end
+
     local keys = fetch_and_cache_jwks(dict)
     if not keys then return nil end
 
@@ -103,7 +115,7 @@ local function verify_jwt(jwt_str)
     -- 1. Decode Header (to get 'kid' and 'alg')
     local header_json = b64url_decode(header_b64)
     local header = header_json and cjson.decode(header_json)
-    if not header or not header.kid or not header.alg then
+    if type(header) ~= "table" or type(header.kid) ~= "string" or not header.alg then
         return false, "Missing 'kid' or 'alg' in token header"
     end
 
@@ -142,13 +154,21 @@ local function verify_jwt(jwt_str)
     -- 5. Decode & Validate Payload Claims
     local payload_json = b64url_decode(payload_b64)
     local payload = payload_json and cjson.decode(payload_json)
-    if not payload then
+    if type(payload) ~= "table" then
         return false, "Failed to decode payload JSON"
     end
 
-    -- Check Expiration ('exp')
+    -- Issuer must be our auth-service ('aud' isn't issued by TokenService, so not checked)
+    if payload.iss ~= EXPECTED_ISS then
+        return false, "Unexpected issuer: " .. tostring(payload.iss)
+    end
+
+    -- Expiration is required: a token without 'exp' would otherwise be valid forever
     local now = ngx.time()
-    if payload.exp and payload.exp < now then
+    if type(payload.exp) ~= "number" then
+        return false, "Missing 'exp' claim"
+    end
+    if payload.exp < now then
         return false, "Token has expired"
     end
 
@@ -163,11 +183,17 @@ end
 -----------------------------------------------------
 -- Entry Point
 -----------------------------------------------------
+-- Details go to the error log (warn); the client gets a fixed message only
+local function deny(status, error_code, message)
+    ngx.status = status
+    ngx.header["Content-Type"] = "application/json"
+    ngx.say(cjson.encode({ error = error_code, message = message }))
+    return ngx.exit(status)
+end
+
 local raw_jwt = ngx.var.cookie_Auth
 if not raw_jwt then
-    ngx.status = 401
-    ngx.say('{"error": "unauthorized", "message": "Missing Auth cookie"}')
-    return ngx.exit(401)
+    return deny(401, "unauthorized", "Missing Auth cookie")
 end
 
 local jwt_str = raw_jwt:gsub("%s+", "")
@@ -175,18 +201,14 @@ local valid, result = verify_jwt(jwt_str)
 
 if not valid then
     ngx.log(ngx.WARN, "JWT validation failed: ", result)
-    ngx.status = 401
-    ngx.say('{"error": "unauthorized", "message": "' .. result .. '"}')
-    return ngx.exit(401)
+    return deny(401, "unauthorized", "Invalid or expired token")
 end
 
 -- Validate user ID
 local user_id = result.sub
-if not user_id then
-    ngx.status = 403
-    ngx.say('{"error": "forbidden", "message": "Missing sub claim"}')
-    return ngx.exit(403)
+if type(user_id) ~= "string" and type(user_id) ~= "number" then
+    return deny(403, "forbidden", "Missing sub claim")
 end
 
 -- Export variable for downstream proxy_pass
-ngx.var.jwt_user_id = user_id
+ngx.var.jwt_user_id = tostring(user_id)

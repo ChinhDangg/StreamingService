@@ -1,7 +1,7 @@
 FROM openresty/openresty:1.27.1.2-0-bookworm-fat
 
-# Copy Lua scripts
-# manual copy: docker cp .docker/nginx/lua/. nginx:/usr/local/openresty/nginx/lua
+# Copy Lua scripts (fallback only: compose mounts ../.docker/nginx/lua over this dir read-only,
+# so Lua changes need just `openresty -s reload`, not a rebuild)
 COPY lua/ /usr/local/openresty/nginx/lua/
 
 RUN apt-get update && apt-get install -y \
