@@ -119,7 +119,8 @@ local function verify_jwt(jwt_str)
     end
 
     -- 3. Construct Public Key directly using lua-resty-openssl
-    local pub, err = pkey.new(jwk)
+    -- A Lua table makes pkey.new() GENERATE a new key; pass the JWK as JSON text instead
+    local pub, err = pkey.new(cjson.encode(jwk), { format = "JWK" })
     if not pub then
         return false, "Failed to parse JWK into pkey: " .. tostring(err)
     end
