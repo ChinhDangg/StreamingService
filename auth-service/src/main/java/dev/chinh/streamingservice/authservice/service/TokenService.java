@@ -25,7 +25,10 @@ public class TokenService {
     private final JpaUserDetailService userDetailsService;
     private final StringRedisTemplate redisTemplate;
 
-    private String generateToken(SecurityUser securityUser, long tokenExpirySeconds) {
+    public static final String AUD_ACCESS  = "ss-media-api";
+    public static final String AUD_REFRESH = "ss-media-refresh";
+
+    private String generateToken(SecurityUser securityUser, long tokenExpirySeconds, String audience) {
         Instant now = Instant.now();
 
         List<String> roles = securityUser.getAuthorities().stream()
@@ -34,6 +37,7 @@ public class TokenService {
 
         JwtClaimsSet claimsSet = JwtClaimsSet.builder()
                 .issuer("ss-media-auth") // auth-service name
+                .audience(List.of(audience))
                 .issuedAt(now)
                 .expiresAt(now.plusSeconds(tokenExpirySeconds))
                 .subject(securityUser.getUserId().toString())
@@ -46,9 +50,9 @@ public class TokenService {
     public static final String ACCESS_AUTH_COOKIE_NAME = "Auth";
     public static final String REFRESH_AUTH_COOKIE_NAME = "Refresh";
 
-    private ResponseCookie makeAuthenticateCookie(SecurityUser securityUser, String cookieName, long expirySeconds) {
+    private ResponseCookie makeAuthenticateCookie(SecurityUser securityUser, String cookieName, long expirySeconds, String audience) {
 
-        String token = generateToken(securityUser, expirySeconds);
+        String token = generateToken(securityUser, expirySeconds, audience);
         return ResponseCookie.from(cookieName, token)
                 .maxAge(expirySeconds + 60)
                 .httpOnly(true)
@@ -59,11 +63,11 @@ public class TokenService {
     }
 
     private ResponseCookie makeRefreshTokenCookie(SecurityUser securityUser) {
-        return makeAuthenticateCookie(securityUser, REFRESH_AUTH_COOKIE_NAME, 24 * 60 * 60); // 24 hours
+        return makeAuthenticateCookie(securityUser, REFRESH_AUTH_COOKIE_NAME, 24 * 60 * 60, AUD_REFRESH); // 24 hours
     }
 
     private ResponseCookie makeAccessTokenCookie(SecurityUser securityUser) {
-        return makeAuthenticateCookie(securityUser, ACCESS_AUTH_COOKIE_NAME, 60 * 15); // 15 minutes
+        return makeAuthenticateCookie(securityUser, ACCESS_AUTH_COOKIE_NAME, 60 * 15, AUD_ACCESS); // 15 minutes
     }
 
     public void issueTokenCookies(SecurityUser securityUser, HttpServletResponse response) {

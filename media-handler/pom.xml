@@ -144,6 +144,11 @@
         </dependency>
         <dependency>
             <groupId>dev.chinh.streamingservice</groupId>
+            <artifactId>security-common</artifactId>
+            <version>1.0.0</version>
+        </dependency>
+        <dependency>
+            <groupId>dev.chinh.streamingservice</groupId>
             <artifactId>media-persistence</artifactId>
             <version>1.0.0</version>
             <scope>compile</scope>
