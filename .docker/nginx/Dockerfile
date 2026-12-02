@@ -18,4 +18,5 @@ RUN apt-get update && apt-get install -y \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-EXPOSE 80
+# Documentation only: the actual bindings are the `ports:` entries in compose
+EXPOSE 80 443
