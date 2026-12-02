@@ -294,7 +294,8 @@ services:
     image: my-nginx/openresty:1.27.1.2-0-bookworm-fat
     container_name: nginx
     ports:
-      - "80:80"
+      - "127.0.0.1:80:80"   # plain HTTP for local access only; auth cookies are Secure
+      - "443:443"
     depends_on:
       - minio
     volumes:
@@ -302,6 +303,7 @@ services:
       - ../.docker/nginx/proxy.conf:/usr/local/openresty/nginx/conf/proxy.conf:ro
       - ../.docker/nginx/streamingservice.conf:/usr/local/openresty/nginx/conf/conf.d/streamingservice.conf:ro
       - ../.docker/nginx/lua:/usr/local/openresty/nginx/lua:ro   # edit + `openresty -s reload`, no rebuild
+      - ../.docker/nginx/certs:/etc/nginx/certs:ro   # server.crt + server.key, required by the 443 server
       - chunks:/chunks
     extra_hosts:
       - "host.docker.internal:host-gateway"

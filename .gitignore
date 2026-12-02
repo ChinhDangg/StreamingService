@@ -31,3 +31,6 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### TLS certs / private keys (nginx 443 server) ###
+.docker/nginx/certs/
