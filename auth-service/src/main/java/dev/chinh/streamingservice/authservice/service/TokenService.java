@@ -5,6 +5,7 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
@@ -16,6 +17,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class TokenService {
@@ -73,8 +75,8 @@ public class TokenService {
     public void issueTokenCookies(SecurityUser securityUser, HttpServletResponse response) {
         ResponseCookie refreshCookie = makeRefreshTokenCookie(securityUser);
         ResponseCookie accessCookie = makeAccessTokenCookie(securityUser);
-        System.out.println(refreshCookie);
-        System.out.println(accessCookie);
+        log.info("Refresh Cookie: {}", refreshCookie);
+        log.info("Access Cookie: {}", (accessCookie));
 
         redisTemplate.opsForValue().set("refresh:" + securityUser.getUserId(), refreshCookie.getValue());
 
@@ -83,29 +85,39 @@ public class TokenService {
     }
 
     public ResponseCookie getRefreshAccessToken(HttpServletRequest request) {
-        Cookie refreshCookie = Arrays.stream(request.getCookies())
+        Cookie[] cookies = request.getCookies();
+        if (cookies == null) {
+            log.info("No cookies found");
+            return null;
+        }
+        Cookie refreshCookie = Arrays.stream(cookies)
                 .filter(c -> REFRESH_AUTH_COOKIE_NAME.equals(c.getName()))
                 .findFirst()
                 .orElse(null);
         String refreshTokenCookie = refreshCookie != null ? refreshCookie.getValue() : null;
 
         if (refreshTokenCookie == null) {
-            System.out.println("No refresh token cookie in request");
+            log.info("No refresh token cookie in request");
             return null;
         }
 
         long userId;
         try {
             Jwt jwt = jwtDecoder.decode(refreshTokenCookie);
+            List<String> aud = jwt.getAudience();
+            if (aud == null || !aud.contains(AUD_REFRESH)) {
+                log.info("Not a refresh token given");
+                return null;
+            }
             userId = Long.parseLong(jwt.getSubject());
         } catch (JwtException e) {
-            System.out.println("Invalid refresh token cookie: " + e.getMessage());
+            log.info("Invalid refresh token cookie: {}", e.getMessage());
             return null;
         }
 
         SecurityUser user = userDetailsService.findById(userId).orElse(null);
         if (user == null) {
-            System.out.println("User not found with id: " + userId);
+            log.info("User not found with id: {}", userId);
             return null;
         }
 
@@ -121,10 +133,10 @@ public class TokenService {
             if (csrfTokenHeader != null && csrfTokenHeader.equals(csrfTokenCookie)) {
                 return makeAccessTokenCookie(user);
             }
-            System.out.println("CSRF token mismatch: " + csrfTokenHeader + " " + csrfTokenCookie);
+            log.info("CSRF token mismatch: {} {}", csrfTokenHeader, csrfTokenCookie);
             return null;
         }
-        System.out.println("Refresh token mismatch: " + storedRefreshToken + " " + refreshTokenCookie);
+        log.info("Refresh token mismatch: {} {}", storedRefreshToken, refreshTokenCookie);
         return null;
     }
 }

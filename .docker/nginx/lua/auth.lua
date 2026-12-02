@@ -7,6 +7,7 @@ local CACHE_DICT_NAME = "jwks_cache"
 local CACHE_TTL       = 3600  -- 1 hour: a key dropped from JWKS stops being accepted within this
 local REFETCH_GAP     = 30    -- min seconds between JWKS fetches (unknown kid can't flood auth-service)
 local EXPECTED_ISS    = "ss-media-auth" -- auth-service TokenService .issuer(...)
+local EXPECTED_AUD    = "ss-media-api"  -- TokenService.AUD_ACCESS (refresh tokens carry ss-media-refresh)
 -- Set per environment in streamingservice(.dev).conf: `set $jwks_url ...;`
 local DEFAULT_JWKS_URL = "http://auth-service:8084/.well-known/jwks.json"
 
@@ -92,6 +93,19 @@ local function get_jwk_by_kid(kid)
 end
 
 -----------------------------------------------------
+-- 'aud' may be a single string or an array of strings (RFC 7519 4.1.3)
+-----------------------------------------------------
+local function has_audience(aud, expected)
+    if aud == expected then return true end
+    if type(aud) == "table" then
+        for _, a in ipairs(aud) do
+            if a == expected then return true end
+        end
+    end
+    return false
+end
+
+-----------------------------------------------------
 -- Map JWT alg claim to OpenSSL Digest
 -----------------------------------------------------
 local function get_digest_name(alg)
@@ -158,9 +172,14 @@ local function verify_jwt(jwt_str)
         return false, "Failed to decode payload JSON"
     end
 
-    -- Issuer must be our auth-service ('aud' isn't issued by TokenService, so not checked)
+    -- Issuer must be our auth-service
     if payload.iss ~= EXPECTED_ISS then
         return false, "Unexpected issuer: " .. tostring(payload.iss)
+    end
+
+    -- Audience must be the access token's: rejects a refresh token sent as the Auth cookie
+    if not has_audience(payload.aud, EXPECTED_AUD) then
+        return false, "Unexpected audience: " .. tostring(cjson.encode(payload.aud))
     end
 
     -- Expiration is required: a token without 'exp' would otherwise be valid forever
