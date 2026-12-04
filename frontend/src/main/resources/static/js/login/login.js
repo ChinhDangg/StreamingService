@@ -16,10 +16,19 @@ document.getElementById('login-form').addEventListener('submit', async function 
     });
     if (response.ok) {
         const params = new URLSearchParams(window.location.search);
-        window.location.href = params.get('r') || '/';
+        window.location.href = safeRedirect(params.get('r'));
     } else {
         const loginErrorContainer = document.getElementById('login-error');
         loginErrorContainer.textContent = await response.text();
         loginErrorContainer.classList.remove('hidden');
     }
 });
+
+function safeRedirect(r) {
+    try {
+        const u = new URL(r || '/', window.location.origin);
+        return u.origin === window.location.origin ? u.pathname + u.search + u.hash : '/';
+    } catch {
+        return '/';
+    }
+}
