@@ -172,6 +172,12 @@ public class JwtRefreshFilter extends OncePerRequestFilter {
     }
 
     private void setUnauthorizedResponse(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        // Only page navigations go to the login page; fetch()/XHR get 401 so apiRequest can react
+        String mode = request.getHeader("Sec-Fetch-Mode");
+        if (mode != null && !"navigate".equals(mode)) {
+            response.sendError(HttpServletResponse.SC_UNAUTHORIZED);
+            return;
+        }
         String uri = request.getRequestURI();
         String query = request.getQueryString();
         String fullUri = (query == null ? uri : uri + "?" + query);

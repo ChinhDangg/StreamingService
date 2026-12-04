@@ -5,10 +5,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
-import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
-import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 
 @Configuration
 @EnableWebSecurity
@@ -16,25 +14,20 @@ public class SecurityConfig {
 
     @Bean
     SecurityFilterChain filterChain(HttpSecurity http,
-                                    @SuppressWarnings("SpringJavaInjectionPointsAutowiringInspection")
-                                    BearerTokenResolver tokenResolver,
-                                    JwtAuthenticationConverter jwtConverter,
                                     JwtRefreshFilter refreshFilter) throws Exception {
         http
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/page/upload/**", "/page/modify/**", "/static/js/upload/**").hasRole("ADMIN")
                         .requestMatchers(
                                 "/page/login", "/static/js/login/login.js",
                                 "/static/css/tailwind.css"
                         ).permitAll()
-                        .requestMatchers("/page/upload/**", "/page/modify/**", "/static/js/upload/**").hasRole("ADMIN")
                         .anyRequest().authenticated()
                 )
-                .oauth2ResourceServer(oauth2 -> oauth2
-                        .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtConverter))
-                        .bearerTokenResolver(tokenResolver)
-                )
-                .addFilterAfter(refreshFilter, BearerTokenAuthenticationFilter.class);
+                // JwtRefreshFilter is the only authenticator: the resource-server filter would reject an
+                // expired cookie with 401 before a refresh could happen
+                .addFilterBefore(refreshFilter, AuthorizationFilter.class);
         //        SecurityContextHolderFilter
         //        ...
         //        BearerTokenAuthenticationFilter   <-- extracts & authenticates JWT
