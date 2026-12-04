@@ -16,6 +16,15 @@ export function getMediaLength() {
 
 const CSRF_TOKEN_HEADER = "X-XSRF-TOKEN";
 
+let refreshing = null;
+
+export function refreshTokens() {
+    refreshing ??= fetch("/auth/refresh",
+        { method: "POST", headers: { [CSRF_TOKEN_HEADER]: getCsrfToken() }
+        }).finally(() => { refreshing = null; });      // concurrent 401s share one refresh call
+    return refreshing;
+}
+
 export async function apiRequest(url, options = {}) {
     if (["POST","PUT","DELETE","PATCH"].includes(options.method?.toUpperCase())) {
         options.headers = {
@@ -26,10 +35,7 @@ export async function apiRequest(url, options = {}) {
     let res = await fetch(url, options);
 
     if (res.status === 401) {
-        const refreshRes = await fetch("/auth/refresh", {
-            method: "POST",
-            headers: { [CSRF_TOKEN_HEADER]: getCsrfToken() }
-        });
+        const refreshRes = await refreshTokens();
 
         if (refreshRes.ok) {
             // new cookies issued
@@ -94,7 +100,7 @@ export async function handleResponse(response) {
     };
 }
 
-function redirectToLogin() {
+export function redirectToLogin() {
     const current = window.location.pathname + window.location.search;
     const loginPage = "/page/login";
 

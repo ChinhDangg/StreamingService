@@ -1,4 +1,4 @@
-import {apiRequest} from "/static/js/common.js";
+import {apiRequest, redirectToLogin, refreshTokens} from "/static/js/common.js";
 import Hls from "/static/js/lib/hls.mjs"
 import {Client} from "/static/js/lib/stomp/index.js";
 
@@ -10,6 +10,13 @@ export function setVideoUrl(videoContainerNode, playlistUrl, restart = true, sta
         const hls = new Hls();
         hls.loadSource(playlistUrl + '?_=' + Date.now());
         hls.attachMedia(video);
+
+        // [Unverified] field name for the bundled hls.js version: data.response.code on network errors
+        hls.on(Hls.Events.ERROR, async (_, data) => {
+            if (data.response?.code === 401) {
+                if ((await refreshTokens()).ok) hls.startLoad(); else redirectToLogin();
+            }
+        });
 
         const onManifestParsed = () => {
             video.addEventListener("loadedmetadata", () => {
