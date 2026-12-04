@@ -8,6 +8,7 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
@@ -25,6 +26,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AuthService {
@@ -34,11 +36,12 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
 
     private final UserRepository userRepository;
+    private final LoginAttemptService loginAttemptService;
 
     public void authenticateLogin(AuthenticationRequest authRequest, HttpServletRequest request, HttpServletResponse response) throws IOException {
         String isValid = authRequest.isValid(true);
         if (isValid != null) {
-            System.out.println("Invalid login request: " + isValid);
+            log.info("Invalid login request: {}", isValid);
             logout(response);
             response.setStatus(HttpStatus.UNAUTHORIZED.value());
             response.getWriter().println(isValid);
@@ -47,27 +50,34 @@ public class AuthService {
 
         String username = new String(Base64.getDecoder().decode(authRequest.username()), StandardCharsets.UTF_8);
         String password = new String(Base64.getDecoder().decode(authRequest.password()), StandardCharsets.UTF_8);
+
+        String ip = request.getRemoteAddr();
+        if (loginAttemptService.isBlocked(username, ip)) {
+            response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
+            response.getWriter().println("Too many login attempts. Try again later");
+            return;
+        }
+
         UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(username, password);
         Authentication authentication;
         try {
             authentication = authenticationManager.authenticate(authToken);
         } catch (BadCredentialsException e) {
+            loginAttemptService.recordFailure(username, ip);
             logout(response);
             response.setStatus(HttpStatus.UNAUTHORIZED.value());
             response.getWriter().println("Invalid username or password");
             return;
         }
 
-        CsrfToken csrfToken = addCsrfCookie(request, response);
-
-        System.out.println(csrfToken.getToken());
+        loginAttemptService.recordSuccess(username);
+        addCsrfCookie(request, response);
 
         tokenService.issueTokenCookies((SecurityUser) authentication.getPrincipal(), response);
         response.setStatus(HttpServletResponse.SC_OK);
     }
 
     public void logout(HttpServletResponse response) {
-        System.out.println("Logging out");
         expireCookie(response, TokenService.ACCESS_AUTH_COOKIE_NAME);
         expireCookie(response, TokenService.REFRESH_AUTH_COOKIE_NAME);
         expireCookie(response, "XSRF-TOKEN");
@@ -81,7 +91,6 @@ public class AuthService {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             return;
         }
-        System.out.println("Got refresh cookie");
         addCsrfCookie(request, response);
         response.addHeader(HttpHeaders.SET_COOKIE, refreshCookie.toString());
         response.setStatus(HttpServletResponse.SC_OK);
@@ -114,7 +123,7 @@ public class AuthService {
         AuthenticationRequest request = new AuthenticationRequest(email, password);
         String isValid = request.isValid(false);
         if (isValid != null) {
-            System.out.println("Invalid login request: " + isValid);
+            log.info("Invalid request with create new user: {}", isValid);
             throw new BadCredentialsException(isValid);
         }
 

@@ -10,8 +10,7 @@ document.getElementById('login-form').addEventListener('submit', async function 
         credentials: "include",
         body: JSON.stringify(login),
         headers: {
-            'Content-Type': 'application/json',
-            'X-Login-Username': username,
+            'Content-Type': 'application/json'
         }
     });
     if (response.ok) {
