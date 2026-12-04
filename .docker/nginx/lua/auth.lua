@@ -4,7 +4,8 @@ local cjson  = require "cjson.safe"
 local http   = require "resty.http"
 
 local CACHE_DICT_NAME = "jwks_cache"
-local CACHE_TTL       = 3600  -- 1 hour: a key dropped from JWKS stops being accepted within this
+local SOFT_TTL        = 3600  -- after this the cached JWKS is refreshed, but still served meanwhile
+local HARD_TTL        = 7200  -- a key dropped from JWKS stops being accepted within this, even if auth-service is down
 local REFETCH_GAP     = 30    -- min seconds between JWKS fetches (unknown kid can't flood auth-service)
 local EXPECTED_ISS    = "ss-media-auth" -- auth-service TokenService .issuer(...)
 local EXPECTED_AUD    = "ss-media-api"  -- TokenService.AUD_ACCESS (refresh tokens carry ss-media-refresh)
@@ -25,7 +26,11 @@ local function b64url_decode(input)
 end
 
 -----------------------------------------------------
--- Fetch and Cache JWKS Keys by `kid`
+-- Fetch and Cache the JWKS
+-- The whole key set is one dict entry, so a refresh replaces it atomically:
+-- a kid removed from JWKS disappears for every worker at once.
+--   "jwks"       = JSON array of keys, expires after HARD_TTL
+--   "jwks_fresh" = marker, expires after SOFT_TTL; when gone, the set gets refreshed
 -----------------------------------------------------
 local function fetch_and_cache_jwks(dict)
     local url = ngx.var.jwks_url
@@ -45,19 +50,29 @@ local function fetch_and_cache_jwks(dict)
     end
 
     local data = cjson.decode(res.body)
-    if not data or not data.keys then
+    if type(data) ~= "table" or type(data.keys) ~= "table" then
         ngx.log(ngx.ERR, "Invalid JWKS format from ", url)
         return nil
     end
 
-    -- Store each key by "jwk_kid:<kid>"
-    for _, key in ipairs(data.keys) do
-        if key.kid then
-            dict:safe_set("jwk_kid:" .. key.kid, cjson.encode(key), CACHE_TTL)
-        end
+    local ok, set_err = dict:set("jwks", cjson.encode(data.keys), HARD_TTL)
+    if not ok then
+        ngx.log(ngx.ERR, "Failed to cache JWKS: ", set_err)
+    else
+        dict:set("jwks_fresh", true, SOFT_TTL)
     end
 
     return data.keys
+end
+
+local function find_key(keys, kid)
+    if type(keys) ~= "table" then return nil end
+    for _, key in ipairs(keys) do
+        if key.kid == kid then
+            return key
+        end
+    end
+    return nil
 end
 
 local function get_jwk_by_kid(kid)
@@ -68,28 +83,26 @@ local function get_jwk_by_kid(kid)
     end
 
     -- 1. Try Cache
-    local cached_json = dict:get("jwk_kid:" .. kid)
-    if cached_json then
-        return cjson.decode(cached_json)
+    local cached = dict:get("jwks")
+    local key = cached and find_key(cjson.decode(cached), kid)
+    if key and dict:get("jwks_fresh") then
+        return key
     end
 
-    -- 2. Cache miss / key rotation: refetch, but at most once per REFETCH_GAP across all workers.
-    --    add() fails if the key already exists, so random kids can't trigger a fetch per request.
-    local ok = dict:add("jwks_refetch_lock", true, REFETCH_GAP)
-    if not ok then
-        return nil
-    end
-
-    local keys = fetch_and_cache_jwks(dict)
-    if not keys then return nil end
-
-    for _, key in ipairs(keys) do
-        if key.kid == kid then
-            return key
+    -- 2. Stale set, unknown kid (key rotation) or empty cache: refetch, but at most once per
+    --    REFETCH_GAP across all workers. add() fails if the lock already exists, so random kids
+    --    can't trigger a fetch per request.
+    if dict:add("jwks_refetch_lock", true, REFETCH_GAP) then
+        local keys = fetch_and_cache_jwks(dict)
+        if keys then
+            -- Fresh set is authoritative: a kid missing from it was revoked
+            return find_key(keys, kid)
         end
     end
 
-    return nil
+    -- 3. Another request is refetching, or the fetch failed (auth-service down):
+    --    keep using the cached key (until HARD_TTL) instead of failing with 401
+    return key
 end
 
 -----------------------------------------------------
