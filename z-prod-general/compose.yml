@@ -294,7 +294,7 @@ services:
     build:
       context: ../.docker/nginx
       dockerfile: Dockerfile
-    image: my-nginx/openresty:1.27.1.2-0-bookworm-fat
+    image: my-nginx/openresty:1.31.8.1-0-bookworm-fat
     container_name: nginx
     ports:
       - "127.0.0.1:80:80"   # plain HTTP for local access only; auth cookies are Secure

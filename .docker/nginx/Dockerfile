@@ -1,4 +1,5 @@
-FROM openresty/openresty:1.27.1.2-0-bookworm-fat
+# >= nginx 1.27.3 for `server <name> resolve` in upstream blocks (streamingservice.conf keepalive)
+FROM openresty/openresty:1.31.8.1-0-bookworm-fat
 
 # Copy Lua scripts (fallback only: compose mounts ../.docker/nginx/lua over this dir read-only,
 # so Lua changes need just `openresty -s reload`, not a rebuild)

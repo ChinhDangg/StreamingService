@@ -31,7 +31,7 @@ services: # docker compose -f compose.mac.dev.yml --env-file .env.dev -p ss-dev 
     build:
       context: ../.docker/nginx
       dockerfile: Dockerfile
-    image: my-nginx/openresty:1.27.1.2-0-bookworm-fat
+    image: my-nginx/openresty:1.31.8.1-0-bookworm-fat
     container_name: ${PREFIX_NAME}-nginx
     ports:
       - "80:80"
