@@ -34,3 +34,6 @@ build/
 
 ### TLS certs / private keys (nginx 443 server) ###
 .docker/nginx/certs/
+
+### Cloudflare Tunnel token (z-prod-linux compose secret) ###
+z-prod-linux/secrets/

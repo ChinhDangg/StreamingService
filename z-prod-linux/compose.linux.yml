@@ -304,13 +304,21 @@ services:
     container_name: nginx
     ports:
       - "127.0.0.1:80:80"
-      - "443:443"
+      # cloudflared reaches nginx over the compose network (nginx:443), so 443 is published only
+      # for local checks (127.0.0.1) and home LAN direct access.
+      # Not 0.0.0.0: Docker-published ports skip ufw, so bind only the interfaces we mean.
+      # LAN_IP needs a DHCP reservation: if the address changes, nginx can't bind and won't start.
+      # `:?` stops compose if LAN_IP is unset (an empty value would bind all interfaces).
+      - "127.0.0.1:443:443"
+      - "${LAN_IP:?}:443:443"
     depends_on:
       - minio
     volumes:
       - ../.docker/nginx/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
       - ../.docker/nginx/proxy.conf:/usr/local/openresty/nginx/conf/proxy.conf:ro
       - ../.docker/nginx/streamingservice.conf:/usr/local/openresty/nginx/conf/conf.d/streamingservice.conf:ro
+      # Real client IP from Cloudflare's CF-Connecting-IP (http level, Linux/tunnel only)
+      - ../.docker/nginx/cloudflare-realip.conf:/usr/local/openresty/nginx/conf/conf.d/cloudflare-realip.conf:ro
       # Included inside the server block, so NOT in conf.d/ (that dir is included at http level)
       - ../.docker/nginx/streamingservice.common.conf:/usr/local/openresty/nginx/conf/streamingservice.common.conf:ro
       - ../.docker/nginx/lua:/usr/local/openresty/nginx/lua:ro   # edit + `openresty -s reload`, no rebuild
@@ -318,6 +326,35 @@ services:
       - ${RAM_VOLUME}:/chunks
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  # Cloudflare Tunnel connector (remotely managed: routes and origin TLS live in the dashboard).
+  # Dashboard → Tunnel → Public Hostname: Service https://nginx:443, Origin Server Name = your
+  # domain (must match nginx's cert); CA Pool only if that cert isn't publicly trusted.
+  # The token comes from a file (Compose secret), not the env: z-prod-linux/.env is tracked in git,
+  # and a file keeps it out of `docker inspect` and the process args. --token-file needs >= 2025.4.0.
+  # On the server: mkdir -p secrets && chmod 700 secrets
+  #                printf '%s' '<token>' > secrets/cloudflare_tunnel_token
+  #                chmod 644 secrets/cloudflare_tunnel_token   (the image runs as non-root)
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0   # pinned; update by changing the tag (supported for 1 year)
+    container_name: cloudflared
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN_FILE=/run/secrets/cloudflare_tunnel_token
+    secrets:
+      - cloudflare_tunnel_token
+    # Only if nginx's cert is NOT publicly trusted (self-signed / private CA / Cloudflare Origin CA);
+    # then set the dashboard's CA Pool to /etc/cloudflared/origin-ca.pem
+    # volumes:
+    #   - ../.docker/nginx/certs/ca.pem:/etc/cloudflared/origin-ca.pem:ro
+    depends_on:
+      - nginx
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ ALL ]
+    security_opt:
+      - no-new-privileges:true
+    # no ports: the tunnel only makes outbound connections
 
   opensearch:
     image: opensearchproject/opensearch:3.3.2
@@ -522,6 +559,10 @@ services:
       - GF_SMTP_FROM_NAME=Grafana Alerts
 
 
+
+secrets:
+  cloudflare_tunnel_token:
+    file: ./secrets/cloudflare_tunnel_token   # gitignored; see the cloudflared service
 
 volumes:
   atlas_config:
