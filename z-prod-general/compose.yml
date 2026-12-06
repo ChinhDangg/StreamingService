@@ -1,3 +1,5 @@
+# Quick-start self-hosting on any OS with Docker (no Cloudflare). Open https://<SERVER_HOST>
+# (default https://localhost) and accept the self-signed certificate warning once.
 # Only nginx 443 is public. Every other port is bound to 127.0.0.1 so nothing can skip the
 # gateway (rate limits, auth.lua, TLS) or forge X-Forwarded-For; containers still reach each
 # other by service name. Remote access to the rest: ssh -L <port>:127.0.0.1:<port> <host>
@@ -106,7 +108,7 @@ services:
       - "127.0.0.1:${MEDIA_HANDLER_PORT}:${MEDIA_HANDLER_PORT}"
     environment:
       - SPRING_PROFILES_ACTIVE=prod
-      - MEDIA_UPLOAD_PORT=${MEDIA_UPLOAD_PORT}
+      - MEDIA_HANDLER_PORT=${MEDIA_HANDLER_PORT}
 
       - AUTH_SERVER=${AUTH_SERVER}
 
@@ -221,7 +223,9 @@ services:
       - GRPC_FILE_PROVIDER_ADDRESS=static://file-manager:9090
 
       - NUMBER_OF_THREADS=${NUMBER_OF_THREADS}
-      - WEBSOCKET_ALLOWED_ORIGINS=${WEBSOCKET_ALLOWED_ORIGINS}
+      # Origins the browser may open /ws-stomp from (comma-separated). Defaults to the two
+      # addresses the quick start serves; set WEBSOCKET_ALLOWED_ORIGINS in .env to override.
+      - WEBSOCKET_ALLOWED_ORIGINS=${WEBSOCKET_ALLOWED_ORIGINS:-https://localhost,https://${SERVER_HOST:-localhost}}
     depends_on:
       postgres:
         condition: service_healthy
@@ -290,6 +294,39 @@ services:
       - ../.docker/minio/minio-init.sh:/minio-init.sh:ro
     entrypoint: [ "/bin/sh", "/minio-init.sh" ]
 
+  # First run only: creates a self-signed cert for nginx (SAN: localhost, 127.0.0.1, SERVER_HOST).
+  # Browsers warn once; click through. To use your own cert, put server.crt + server.key in
+  # .docker/nginx/certs/ (gitignored) and this step leaves them alone. After changing
+  # SERVER_HOST, delete those two files so the next start makes a new cert.
+  # Uses nginx's base image, which ships openssl, so no extra image is pulled.
+  certs-init:
+    image: openresty/openresty:1.31.8.1-0-bookworm-fat
+    container_name: certs-init
+    restart: "no"
+    environment:
+      - SERVER_HOST=${SERVER_HOST:-localhost}
+    volumes:
+      - ../.docker/nginx/certs:/certs
+    entrypoint: [ "/bin/sh", "-c" ]
+    command:
+      - |
+        set -eu
+        cd /certs
+        if [ -s server.crt ] && [ -s server.key ]; then
+          echo "certs-init: using existing server.crt + server.key"; exit 0
+        fi
+        SAN="DNS:localhost,IP:127.0.0.1"
+        case "$$SERVER_HOST" in
+          localhost|127.0.0.1) ;;
+          *[!0-9.]*) SAN="$$SAN,DNS:$$SERVER_HOST" ;;   # a name
+          *)         SAN="$$SAN,IP:$$SERVER_HOST" ;;    # an IPv4 address
+        esac
+        openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
+          -subj "/CN=$$SERVER_HOST" -addext "subjectAltName=$$SAN" \
+          -keyout server.key -out server.crt
+        chmod 600 server.key
+        echo "certs-init: generated a self-signed cert for $$SAN"
+
   nginx:
     build:
       context: ../.docker/nginx
@@ -298,9 +335,12 @@ services:
     container_name: nginx
     ports:
       - "127.0.0.1:80:80"   # plain HTTP for local access only; auth cookies are Secure
-      - "443:443"
+      - "443:443"           # all interfaces: other devices on your network use https://<SERVER_HOST>
     depends_on:
-      - minio
+      certs-init:
+        condition: service_completed_successfully
+      minio:
+        condition: service_started
     volumes:
       - ../.docker/nginx/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
       - ../.docker/nginx/proxy.conf:/usr/local/openresty/nginx/conf/proxy.conf:ro
@@ -308,7 +348,7 @@ services:
       # Included inside the server block, so NOT in conf.d/ (that dir is included at http level)
       - ../.docker/nginx/streamingservice.common.conf:/usr/local/openresty/nginx/conf/streamingservice.common.conf:ro
       - ../.docker/nginx/lua:/usr/local/openresty/nginx/lua:ro   # edit + `openresty -s reload`, no rebuild
-      - ../.docker/nginx/certs:/etc/nginx/certs:ro   # server.crt + server.key, required by the 443 server
+      - ../.docker/nginx/certs:/etc/nginx/certs:ro   # server.crt + server.key (certs-init creates them if missing)
       - chunks:/chunks
     extra_hosts:
       - "host.docker.internal:host-gateway"
