@@ -305,6 +305,8 @@ services:
       - ../.docker/nginx/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
       - ../.docker/nginx/proxy.conf:/usr/local/openresty/nginx/conf/proxy.conf:ro
       - ../.docker/nginx/streamingservice.conf:/usr/local/openresty/nginx/conf/conf.d/streamingservice.conf:ro
+      # Included inside the server block, so NOT in conf.d/ (that dir is included at http level)
+      - ../.docker/nginx/streamingservice.common.conf:/usr/local/openresty/nginx/conf/streamingservice.common.conf:ro
       - ../.docker/nginx/lua:/usr/local/openresty/nginx/lua:ro   # edit + `openresty -s reload`, no rebuild
       - ../.docker/nginx/certs:/etc/nginx/certs:ro   # server.crt + server.key, required by the 443 server
       - chunks:/chunks
